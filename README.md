@@ -71,6 +71,22 @@ uvicorn sahaf_ai.channels.whatsapp_webhook:app --port 8000
 
 `GET /webhook` Meta doğrulamasını (`WHATSAPP_VERIFY_TOKEN`), `POST /webhook` mesajları karşılar. İmza doğrulaması zorunludur: `WHATSAPP_APP_SECRET` tanımsızsa `POST /webhook` 503 döner; yalnızca yerel geliştirmede `SAHAF_DEV_INSECURE_WEBHOOK=1` ile atlanabilir. `SAHAF_ALLOWED_SENDERS` (virgülle ayrılmış numaralar) doluysa yalnızca bu numaralar işlenir. Bekleyen partiler bellekte tutulur; üretimde kalıcı depo gerekir.
 
+## Hızlı yol: Twilio WhatsApp sandbox + demo mağaza
+
+Demo için çok agentlı akış yerine tek vision çağrısı kullanan hızlı yol (`sahaf_ai/fastpath/`, `sahaf_ai/channels/twilio_app.py`):
+
+1. Sahaf WhatsApp sandbox numarasına raf fotoğrafı atar.
+2. Tek bir Claude vision çağrısı sırtlardaki kitapları okur.
+3. Her kitap Google Books / Open Library'de aranır. Birden fazla baskı çıkarsa (farklı yayınevi/yıl) sahafa numaralı seçenekle sorulur.
+4. Sahafa özet + CSV gönderilir: *evet* / *hayır* / *çıkar 3*.
+5. *evet* denince kitaplar demo mağazaya (`/magaza`) eklenir; mağazada zaten olanlar atlanır. Sayfa 3 sn'de bir kendini yeniler.
+
+```bash
+uvicorn sahaf_ai.channels.twilio_app:app --port 8000
+```
+
+Twilio Console > Messaging > Try it out > WhatsApp sandbox ayarlarında "When a message comes in" adresi: `POST {PUBLIC_BASE_URL}/twilio/whatsapp`. Ortam değişkenleri `.env.example` içinde. İmza doğrulaması `TWILIO_AUTH_TOKEN` + `PUBLIC_BASE_URL` ile yapılır.
+
 ## Testler
 
 ```bash
