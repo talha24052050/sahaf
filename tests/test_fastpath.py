@@ -369,3 +369,57 @@ async def test_telegram_photo_survives_failed_ack(monkeypatch):
     bot = telegram_bot.TelegramBot("t", Conv(), client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
     await bot.handle({"chat": {"id": 1}, "photo": [{"file_id": "f"}]})
     assert sent == ["📖 3 kitap okudum."]
+
+
+# ---------------------------------------------------------------------------
+# Fiyat araştırması (web araması) — SDK taklit edilir, ağ yok
+# ---------------------------------------------------------------------------
+
+from sahaf_ai.fastpath import prices as _prices
+
+
+def _fake_result(text):
+    from claude_agent_sdk import ResultMessage
+
+    return ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1, session_id="s", result=text)
+
+
+def test_parse_price_validates():
+    r = _prices.parse_price('Sonuç: {"yeni_fiyat_try": 220, "onerilen_try": 120, "kaynak_ad": "İş Kültür", "kaynak_url": "https://www.iskultur.com.tr/x"}')
+    assert (r.onerilen_try, r.yeni_fiyat_try, r.kaynak_url) == (120.0, 220.0, "https://www.iskultur.com.tr/x")
+    assert _prices.parse_price('{"yeni_fiyat_try": null}') is None
+    assert _prices.parse_price('{"yeni_fiyat_try": 999999}') is None
+    assert _prices.parse_price("bulamadım") is None
+    r = _prices.parse_price('{"yeni_fiyat_try": 100, "kaynak_url": "https://www.nadirkitap.com/a"}')
+    assert r.onerilen_try == 55 and r.kaynak_url == ""  # öneri hesaplandı, engelli kaynak atıldı
+    assert _prices.parse_price('{"yeni_fiyat_try": 100, "kaynak_url": "javascript:alert(1)"}').kaynak_url == ""
+
+
+async def test_research_price_uses_only_websearch():
+    seen = {}
+
+    async def fake_query(*, prompt, options):
+        seen["o"], seen["p"] = options, prompt
+        yield _fake_result('{"yeni_fiyat_try": 200, "onerilen_try": 110, "kaynak_ad": "D&R", "kaynak_url": "https://www.dr.com.tr/x"}')
+
+    r = await _prices.research_price("Huzur", "Tanpınar", "YKY", sdk_query=fake_query)
+    assert r.onerilen_try == 110
+    o = seen["o"]
+    assert o.tools == ["WebSearch"] and o.allowed_tools == ["WebSearch"] and o.setting_sources == []
+    assert "nadirkitap.com" in seen["p"] and "Huzur" in seen["p"]
+
+
+async def test_price_worker_fills_store(tmp_path):
+    st = Store(tmp_path / "m.db")
+    st.add_many("S", [editions.Book(baslik="Huzur"), editions.Book(baslik="Bulunmaz"), editions.Book(baslik="Bozuk")])
+
+    async def research(baslik, yazar, yayinevi):
+        if baslik == "Bozuk":
+            raise RuntimeError("ağ")
+        return _prices.PriceResult(85, 160, "Kitapyurdu", "https://www.kitapyurdu.com/x") if baslik == "Huzur" else None
+
+    await _prices.price_worker(st, research=research, idle=0, once=True)
+    rows = {r["baslik"]: r for r in st.list()}
+    assert rows["Huzur"]["fiyat"] == 85 and rows["Huzur"]["fiyat_durum"] == "ok"
+    assert rows["Bulunmaz"]["fiyat_durum"] == "yok"
+    assert rows["Bozuk"]["fiyat_durum"] == "yok"  # iki hatadan sonra
