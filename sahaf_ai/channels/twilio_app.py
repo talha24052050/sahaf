@@ -48,6 +48,7 @@ def _env(name: str, default: str = "") -> str:
 
 DATA_DIR = Path(_env("SAHAF_DATA_DIR", "data")).expanduser().resolve()
 EXPORT_DIR = DATA_DIR / "exports"
+COVER_DIR = DATA_DIR / "kapaklar"  # kendi sunucumuzdan verilen kapak resimleri
 SHOP = _env("SAHAF_SHOP_NAME", "Demo Sahaf")
 
 
@@ -158,6 +159,16 @@ async def export_file(name: str) -> FileResponse:
     if not path.is_file():
         raise HTTPException(404)
     return FileResponse(path, media_type="text/csv", filename=name)
+
+
+@app.get("/kapaklar/{name}")
+async def cover_file(name: str) -> FileResponse:
+    if not re.fullmatch(r"[\w\-]+\.jpg", name):
+        raise HTTPException(404)
+    path = COVER_DIR / name
+    if not path.is_file():
+        raise HTTPException(404)
+    return FileResponse(path, media_type="image/jpeg")
 
 
 @app.get("/api/kitaplar")

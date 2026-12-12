@@ -303,3 +303,17 @@ async def test_openlibrary_cover_skips_wrong_publisher():
     url = await editions._openlibrary_cover(C(), "Silas Marner", "George Eliot", "Türkiye İş Bankası Kültür Yayınları")
     assert url.endswith("/222-M.jpg")
     assert await editions._openlibrary_cover(C(), "Silas Marner", "", "Dodo Press") is None
+
+
+def test_cover_route_serves_only_local_jpgs(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from sahaf_ai.channels import twilio_app
+
+    monkeypatch.setattr(twilio_app, "COVER_DIR", tmp_path)
+    (tmp_path / "huzur.jpg").write_bytes(b"\xff\xd8jpeg")
+    c = TestClient(twilio_app.app)
+    r = c.get("/kapaklar/huzur.jpg")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    assert c.get("/kapaklar/yok.jpg").status_code == 404
+    assert c.get("/kapaklar/..%2F.env").status_code == 404
