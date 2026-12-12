@@ -201,3 +201,38 @@ async def test_catalog_off_low_confidence_correction(tmp_path, monkeypatch):
     assert "Liste hazır" in outs[0].text and "*Tutunamayanlar* — Oğuz Atay" in outs[0].text
     outs = await c.on_text("u", "evet")
     assert "2 kitap mağazaya eklendi" in outs[0].text
+
+
+# ---------------------------------------------------------------------------
+# Büyük telefon fotoğrafı: Agent SDK 1 MB arabelleğini aşmasın diye küçültülür
+# ---------------------------------------------------------------------------
+
+def _jpeg(w, h):
+    from io import BytesIO
+
+    from PIL import Image
+
+    buf = BytesIO()
+    Image.new("RGB", (w, h), (120, 80, 40)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def test_shrink_image_downscales_large_photo():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from sahaf_ai.fastpath.vision import MAX_SIDE, shrink_image
+
+    out, mt = shrink_image(_jpeg(4032, 3024), "image/jpeg")
+    assert mt == "image/jpeg"
+    with Image.open(BytesIO(out)) as im:
+        assert max(im.size) == MAX_SIDE
+
+
+def test_shrink_image_keeps_small_and_invalid():
+    from sahaf_ai.fastpath.vision import shrink_image
+
+    small = _jpeg(800, 600)
+    assert shrink_image(small, "image/jpeg") == (small, "image/jpeg")
+    assert shrink_image(b"not an image", "image/png") == (b"not an image", "image/png")

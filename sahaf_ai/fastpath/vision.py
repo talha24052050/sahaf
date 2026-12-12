@@ -66,6 +66,33 @@ def parse_response(text: str) -> list[SpineRead]:
     return out
 
 
+MAX_SIDE = 1568  # Claude'un görüntüyü küçültmeden işlediği en uzun kenar
+
+
+def shrink_image(image: bytes, media_type: str = "image/jpeg", max_side: int = MAX_SIDE) -> tuple[bytes, str]:
+    """Telefon fotoğrafını uzun kenarı `max_side` olacak şekilde JPEG'e küçültür.
+
+    Agent SDK, Read aracının döndürdüğü görüntüyü tek JSON mesajında taşır; büyük fotoğraflar
+    1 MB'lık arabelleği aşıyordu. Açılamayan görüntüde orijinali döndürür.
+    """
+    try:
+        from io import BytesIO
+
+        from PIL import Image, ImageOps
+
+        with Image.open(BytesIO(image)) as im:
+            im = ImageOps.exif_transpose(im)
+            if max(im.size) <= max_side and len(image) <= 700_000:
+                return image, media_type
+            im.thumbnail((max_side, max_side))
+            out = BytesIO()
+            im.convert("RGB").save(out, "JPEG", quality=85, optimize=True)
+            return out.getvalue(), "image/jpeg"
+    except Exception:
+        logger.warning("Görüntü küçültülemedi, orijinali kullanılıyor", exc_info=True)
+        return image, media_type
+
+
 async def read_shelf_agent_sdk(image: bytes, media_type: str = "image/jpeg") -> list[SpineRead]:
     """API anahtarı yokken: yerel Claude Code girişiyle (Agent SDK) görüntüyü Read aracıyla okutur.
 
@@ -76,6 +103,7 @@ async def read_shelf_agent_sdk(image: bytes, media_type: str = "image/jpeg") -> 
 
     from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage, query
 
+    image, media_type = shrink_image(image, media_type)
     ext = {"image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}.get(media_type, ".jpg")
     with tempfile.TemporaryDirectory(prefix="sahaf_") as tmp:
         path = Path(tmp) / f"raf{ext}"
@@ -85,6 +113,7 @@ async def read_shelf_agent_sdk(image: bytes, media_type: str = "image/jpeg") -> 
             permission_mode="default",
             cwd=tmp,
             max_turns=3,
+            max_buffer_size=16 * 1024 * 1024,
             model=os.environ.get("SAHAF_AGENT_MODEL") or None,
         )
         prompt = f"{path} dosyasındaki görüntüyü Read aracıyla aç.\n\n{PROMPT}"
