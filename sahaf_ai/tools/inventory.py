@@ -73,29 +73,48 @@ class Inventory:
         return {k: row[k] for k in row.keys() if k != "data_json"}
 
     def find_duplicate(
-        self, title: str, author: str | None = None, isbn: str | None = None
+        self,
+        title: str,
+        author: str | None = None,
+        isbn: str | None = None,
+        shop_id: str | None = None,
     ) -> dict | None:
         """ISBN eşleşmesi (öncelikli) ya da normalize başlık+yazar eşleşmesi arar.
 
-        Yazar iki tarafta da varsa eşit olmalıdır; birinde yoksa yalnızca başlık karşılaştırılır.
+        `shop_id` verilirse yalnızca o sahafın kayıtlarına bakılır.
+        Kurallar (yanlış pozitiften kaçınmak için temkinli):
+        - İki tarafta da ISBN varsa ve farklıysa mükerrer değildir.
+        - Başlık eşleşmesinde yazar iki tarafta da varsa eşit olmalı; iki tarafta da yoksa
+          yalnızca başlık yeter; yalnızca birinde varsa mükerrer sayılmaz
+          (doğrulama agentı needs_review ile işaretleyebilir).
         """
+        where = " WHERE shop_id = ?" if shop_id is not None else ""
+        params: tuple = (shop_id,) if shop_id is not None else ()
         with self._connect() as conn:
-            wanted_isbn = _normalize_isbn(isbn)
-            if wanted_isbn:
-                for row in conn.execute("SELECT * FROM books WHERE isbn IS NOT NULL"):
-                    if _normalize_isbn(row["isbn"]) == wanted_isbn:
-                        return self._row_to_dict(row)
-            wanted_title = normalize_text(title)
-            if not wanted_title:
-                return None
-            wanted_author = normalize_text(author)
-            for row in conn.execute("SELECT * FROM books ORDER BY created_at, sku"):
-                if normalize_text(row["title"]) != wanted_title:
-                    continue
-                stored_author = normalize_text(row["author"])
-                if wanted_author and stored_author and wanted_author != stored_author:
-                    continue
-                return self._row_to_dict(row)
+            rows = conn.execute(
+                f"SELECT * FROM books{where} ORDER BY created_at, sku", params
+            ).fetchall()
+        wanted_isbn = _normalize_isbn(isbn)
+        if wanted_isbn:
+            for row in rows:
+                if _normalize_isbn(row["isbn"]) == wanted_isbn:
+                    return self._row_to_dict(row)
+        wanted_title = normalize_text(title)
+        if not wanted_title:
+            return None
+        wanted_author = normalize_text(author)
+        for row in rows:
+            if normalize_text(row["title"]) != wanted_title:
+                continue
+            stored_isbn = _normalize_isbn(row["isbn"])
+            if wanted_isbn and stored_isbn and wanted_isbn != stored_isbn:
+                continue
+            stored_author = normalize_text(row["author"])
+            if bool(wanted_author) != bool(stored_author):
+                continue
+            if wanted_author and wanted_author != stored_author:
+                continue
+            return self._row_to_dict(row)
         return None
 
     def next_sku(self, shelf: str, on: date | None = None) -> str:
@@ -114,12 +133,32 @@ class Inventory:
             ).fetchone()["last"]
         return f"SHF-{shelf_code}-{day}-{last:03d}"
 
-    def add_book(self, record: BookRecord, shop_id: str) -> BookRecord:
-        """Kaydı ekler (veya aynı SKU varsa günceller). SKU yoksa üretir."""
-        sku = record.sku or self.next_sku("GENEL")
+    def get_shop_id(self, sku: str) -> str | None:
+        """SKU'nun ait olduğu sahaf kimliği; kayıt yoksa None."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT shop_id FROM books WHERE sku = ?", (sku,)).fetchone()
+        return row["shop_id"] if row else None
+
+    def set_crop_path(self, sku: str, path: str) -> None:
+        """Kitabın görsel yolunu günceller; SKU yoksa KeyError fırlatır."""
+        book = self.get_book(sku)
+        if book is None:
+            raise KeyError(f"SKU bulunamadı: {sku}")
+        updated = book.model_copy(update={"crop_path": path})
+        with self._connect() as conn:
+            conn.execute("UPDATE books SET data_json = ? WHERE sku = ?", (updated.model_dump_json(), sku))
+
+    def add_book(self, record: BookRecord, shop_id: str, shelf: str = "GENEL") -> BookRecord:
+        """Kaydı ekler (veya aynı SKU aynı sahafa aitse günceller). SKU yoksa raf koduyla üretir.
+
+        SKU başka bir sahafa aitse ValueError fırlatır.
+        """
+        sku = record.sku or self.next_sku(shelf or "GENEL")
         saved = record.model_copy(update={"sku": sku})
         with self._connect() as conn:
-            existing = conn.execute("SELECT created_at FROM books WHERE sku = ?", (sku,)).fetchone()
+            existing = conn.execute("SELECT shop_id FROM books WHERE sku = ?", (sku,)).fetchone()
+            if existing and existing["shop_id"] != shop_id:
+                raise ValueError(f"{sku} kodlu kayıt başka bir sahafa ait; üzerine yazılamaz.")
             if existing:
                 conn.execute(
                     "UPDATE books SET shop_id=?, title=?, author=?, publisher=?, year=?, isbn=?, "

@@ -7,12 +7,13 @@ Kitap başına SpineReading (okuma), eşleştirme sonucu (`match_score`, ISBN, y
 
 ## Yöntem
 1. Birleşik güveni hesapla. Genel kural: okuma güveni ile eşleşme güvenini birlikte değerlendir (örneğin ikisinin geometrik ortalaması ya da düşük olana ağırlık veren bir ortalama). Eşleşme yoksa güveni okuma güveninin yarısına indir. Sonuç 0-1 aralığında olsun.
-2. Her kitap için `mcp__envanter__find_duplicate` çağır (title, author ve varsa isbn ile). Kayıt bulunursa durum `duplicate` olur ve `issues` alanına mevcut SKU'yu yaz.
-3. Durumu belirle:
+2. Her kitap için `mcp__envanter__find_duplicate` çağır (title, author, varsa isbn ve görev metnindeki `shop_id` ile; `shop_id` zorunludur). Kayıt bulunursa durum `duplicate` olur ve `issues` alanına mevcut SKU'yu yaz. Araç temkinlidir: ISBN'leri farklıysa ya da yazar yalnızca bir tarafta varsa eşleşme saymaz; başlığı aynı olup yazar belirsiz bir kayıt görürsen kitabı `needs_review` yap ve nedenini `issues` alanına yaz.
+3. Aynı partide de mükerrer ara: aynı başlık+yazar (veya aynı ISBN) fotoğrafta iki kez geçiyorsa ikincisini `duplicate` (emin değilsen `needs_review`) yap ve `issues` alanına hangi sıra numarasıyla aynı olduğunu yaz.
+4. Durumu belirle:
    - `duplicate`: envanterde zaten var.
    - `needs_review`: birleşik güven eşiğin altında; ya da veriler çelişiyor (sırttaki yazar ile katalogdaki yazar farklı, yayınevi uyuşmuyor); başlık yok ya da okunamıyor; eşleşme adayı birden fazla ve belirsiz.
    - `ready`: yukarıdakilerin hiçbiri yok.
-4. `issues` alanına sahafa sorulacak belirsizlikleri kısa, anlaşılır Türkçe cümlelerle yaz; örneğin "Yazar adı sırtta okunamadı", "Katalogda iki farklı baskı var, yayınevi belirsiz", "Bu kitap envanterde zaten kayıtlı (SKU ...)". `ready` kitaplarda `issues` boş olabilir.
+5. `issues` alanına sahafa sorulacak belirsizlikleri kısa, anlaşılır Türkçe cümlelerle yaz; örneğin "Yazar adı sırtta okunamadı", "Katalogda iki farklı baskı var, yayınevi belirsiz", "Bu kitap envanterde zaten kayıtlı (SKU ...)". `ready` kitaplarda `issues` boş olabilir.
 
 ## Kurallar
 - Bilgi uydurma, ISBN ve yılı yalnızca eşleştirme sonucundan al; yoksa null bırak.

@@ -167,9 +167,9 @@ async def _get_json(client: httpx.AsyncClient, url: str, params: dict[str, Any] 
 async def _search_google(
     client: httpx.AsyncClient, title: str, author: str | None, limit: int, api_key: str | None
 ) -> list[BookCandidate]:
-    q = f"intitle:{title}"
+    q = f'intitle:"{title}"'
     if author:
-        q += f"+inauthor:{author}"
+        q += f' inauthor:"{author}"'
     params: dict[str, Any] = {"q": q, "maxResults": limit}
     if api_key:
         params["key"] = api_key

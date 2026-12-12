@@ -55,6 +55,16 @@ def build_listing(record: BookRecord, image_path: str | None = None) -> Listing:
     )
 
 
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(value: object) -> object:
+    """CSV formül enjeksiyonuna karşı: tehlikeli karakterle başlayan metne ' ekler."""
+    if isinstance(value, str) and value.startswith(_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
 def _safe_name(name: str) -> str:
     cleaned = re.sub(r"[^\w\-.]+", "_", name.strip(), flags=re.UNICODE).strip("._")
     return cleaned or "batch"
@@ -76,11 +86,12 @@ def export_listings(listings: list[Listing], export_dir: Path, batch_name: str) 
         writer = csv.writer(fh)
         writer.writerow(CSV_COLUMNS)
         for l in listings:
-            writer.writerow([
+            row = [
                 l.sku, l.title, l.author or "", l.publisher or "", l.year or "",
                 l.isbn or "", f"{l.price_try:g}", l.condition, l.category,
                 l.description, l.image_path or "",
-            ])
+            ]
+            writer.writerow([_csv_safe(c) if i != 6 else c for i, c in enumerate(row)])
     logger.info("%d ilan dışa aktarıldı: %s", len(listings), csv_path)
     return {"json_path": str(json_path), "csv_path": str(csv_path)}
 

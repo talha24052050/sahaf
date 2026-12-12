@@ -132,3 +132,18 @@ async def test_lookup_isbn_fallback_open_library_and_404():
         assert cand and cand.source == "open_library" and cand.year == 2003
         assert await lookup_isbn("9780804429573", client=c) is None
         assert await lookup_isbn("invalid", client=c) is None
+
+
+async def test_google_query_uses_spaces_and_quotes():
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "googleapis" in req.url.host:
+            seen.append(req.url.params["q"])
+            return httpx.Response(200, json=GOOGLE)
+        return httpx.Response(200, json={"docs": []})
+
+    async with make_client(handler) as c:
+        await search_books("Tutunamayanlar", "Oğuz Atay", client=c)
+    assert seen == ['intitle:"Tutunamayanlar" inauthor:"Oğuz Atay"']
+    assert "+" not in seen[0]

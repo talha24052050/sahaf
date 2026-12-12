@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +12,9 @@ from typing import Literal
 from dotenv import load_dotenv
 
 logger = logging.getLogger(__name__)
+
+# SAHAF_MAX_BUDGET_USD verilmezse uygulanan varsayılan bütçe sınırı (USD).
+DEFAULT_MAX_BUDGET_USD = 5.0
 
 
 @dataclass(frozen=True)
@@ -30,6 +34,10 @@ class Settings:
     whatsapp_token: str | None = None
     whatsapp_phone_id: str | None = None
     whatsapp_verify_token: str | None = None
+    whatsapp_app_secret: str | None = None
+    # Boşsa herkes kabul edilir (imza doğrulaması yine zorunludur); doluysa yalnızca bu numaralar.
+    allowed_senders: tuple[str, ...] = ()
+    dev_insecure_webhook: bool = False
 
     def auth_mode(self) -> Literal["api_key", "claude_code_login"]:
         """API anahtarı varsa "api_key", yoksa Claude Code oturumu kullanılır."""
@@ -66,18 +74,30 @@ def load_settings(env_file: str | Path | None = ".env") -> Settings:
         raise ValueError(
             f"CONFIDENCE_THRESHOLD sayı olmalı, bulunan: {raw_threshold!r}"
         ) from exc
-    if not 0.0 <= threshold <= 1.0:
+    if not math.isfinite(threshold) or not 0.0 <= threshold <= 1.0:
         raise ValueError(
             f"CONFIDENCE_THRESHOLD 0 ile 1 arasında olmalı, bulunan: {threshold}"
         )
 
     raw_budget = _env("SAHAF_MAX_BUDGET_USD")
     try:
-        budget = float(raw_budget) if raw_budget is not None else None
+        budget = float(raw_budget) if raw_budget is not None else DEFAULT_MAX_BUDGET_USD
     except ValueError as exc:
         raise ValueError(
             f"SAHAF_MAX_BUDGET_USD sayı olmalı, bulunan: {raw_budget!r}"
         ) from exc
+    if not math.isfinite(budget) or budget <= 0:
+        raise ValueError(
+            f"SAHAF_MAX_BUDGET_USD sonlu ve 0'dan büyük olmalı, bulunan: {budget}"
+        )
+
+    allowed_senders = tuple(
+        dict.fromkeys(
+            digits
+            for part in (_env("SAHAF_ALLOWED_SENDERS") or "").split(",")
+            if (digits := "".join(ch for ch in part if ch.isdigit()))
+        )
+    )
 
     return Settings(
         data_dir=data_dir,
@@ -93,4 +113,7 @@ def load_settings(env_file: str | Path | None = ".env") -> Settings:
         whatsapp_token=_env("WHATSAPP_TOKEN"),
         whatsapp_phone_id=_env("WHATSAPP_PHONE_ID"),
         whatsapp_verify_token=_env("WHATSAPP_VERIFY_TOKEN"),
+        whatsapp_app_secret=_env("WHATSAPP_APP_SECRET"),
+        allowed_senders=allowed_senders,
+        dev_insecure_webhook=_env("SAHAF_DEV_INSECURE_WEBHOOK") == "1",
     )

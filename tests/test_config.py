@@ -9,7 +9,8 @@ from sahaf_ai.config import load_settings
 ENV_KEYS = [
     "SAHAF_DATA_DIR", "CONFIDENCE_THRESHOLD", "SAHAF_ORCHESTRATOR_MODEL", "SAHAF_WORKER_MODEL",
     "SAHAF_MAX_BUDGET_USD", "ANTHROPIC_API_KEY", "GOOGLE_BOOKS_API_KEY", "WHATSAPP_TOKEN",
-    "WHATSAPP_PHONE_ID", "WHATSAPP_VERIFY_TOKEN",
+    "WHATSAPP_PHONE_ID", "WHATSAPP_VERIFY_TOKEN", "WHATSAPP_APP_SECRET", "SAHAF_ALLOWED_SENDERS",
+    "SAHAF_DEV_INSECURE_WEBHOOK",
 ]
 
 
@@ -30,7 +31,10 @@ def test_defaults(tmp_path, monkeypatch):
     assert s.confidence_threshold == 0.85
     assert s.orchestrator_model == "opus"
     assert s.worker_model == "sonnet"
-    assert s.max_budget_usd is None
+    assert s.max_budget_usd == 5.0
+    assert s.whatsapp_app_secret is None
+    assert s.allowed_senders == ()
+    assert s.dev_insecure_webhook is False
     assert s.auth_mode() == "claude_code_login"
 
 
@@ -62,7 +66,7 @@ def test_empty_strings_are_none(monkeypatch):
     s = load_settings(None)
     assert s.anthropic_api_key is None
     assert s.whatsapp_token is None
-    assert s.max_budget_usd is None
+    assert s.max_budget_usd == 5.0
     assert s.confidence_threshold == 0.85
     assert s.auth_mode() == "claude_code_login"
 
@@ -84,3 +88,26 @@ def test_ensure_dirs(settings):
     settings.ensure_dirs()
     assert settings.media_dir.is_dir() and settings.export_dir.is_dir()
     assert isinstance(settings.db_path, Path)
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
+def test_budget_must_be_positive_finite(monkeypatch, value):
+    monkeypatch.setenv("SAHAF_MAX_BUDGET_USD", value)
+    with pytest.raises(ValueError):
+        load_settings(None)
+
+
+def test_threshold_nan_rejected(monkeypatch):
+    monkeypatch.setenv("CONFIDENCE_THRESHOLD", "nan")
+    with pytest.raises(ValueError):
+        load_settings(None)
+
+
+def test_webhook_security_settings(monkeypatch):
+    monkeypatch.setenv("WHATSAPP_APP_SECRET", "sec")
+    monkeypatch.setenv("SAHAF_ALLOWED_SENDERS", "+90 555 111 22 33, 905552223344,,")
+    monkeypatch.setenv("SAHAF_DEV_INSECURE_WEBHOOK", "1")
+    s = load_settings(None)
+    assert s.whatsapp_app_secret == "sec"
+    assert s.allowed_senders == ("905551112233", "905552223344")
+    assert s.dev_insecure_webhook is True

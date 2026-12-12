@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from pathlib import Path
 
@@ -58,7 +59,7 @@ def crop_spines(image_path: str, boxes: list[SpineBox], out_dir: str | Path) -> 
     width, height = img.size
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    stem = Path(image_path).stem
+    stem = f"{Path(image_path).stem}_{hashlib.sha1(str(Path(image_path).resolve()).encode()).hexdigest()[:8]}"
 
     result: list[SpineBox] = []
     for box in boxes:

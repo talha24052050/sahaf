@@ -23,12 +23,14 @@ Sistem, Claude Agent SDK ile çalışan çok agentlı bir yapıdır: bir şef ag
 
 Akış: Aşama 1 (analiz): goruntu -> vision -> eslestirme -> dogrulama -> fiyat -> ilan; sonuç `BatchResult` JSON'udur. Aşama 2 (yayın): sahaf onaylayınca yayin -> iletisim.
 
-Alt agentlar yalnızca işleri için gereken araçlara erişir; `Read` yalnızca goruntu ve vision'dadır.
+Alt agentlar yalnızca işleri için gereken araçlara erişir. Yerleşik `Read` aracı şefte değil, yalnızca goruntu ve vision alt agentlarında vardır ve izin kuralları yalnızca izinli klasörlere (`data/` ve fotoğrafların klasörü) kapsamlıdır (`Read(//mutlak/yol/**)`); yol alan MCP araçları da (`image_info`, `crop_spines`, `store_image`) bu klasörlerin dışını reddeder.
+
+Güvenlik kapıları kodda uygulanır (prompt'a güvenilmez): yayın aşamasında MCP sunucuları onaylı SKU kümesi ve izinli alıcı ile kurulur; `publish_listings` onaysız ya da `ready` olmayan SKU'ları, `send_message` izinli alıcı dışındaki numaraları reddeder. Envanter sahaf (`shop_id`) bazında ayrıdır ve SKU'yu LLM değil araç üretir.
 
 ## Kurulum
 
 ```bash
-python -m venv .venv
+python3 -m venv .venv   # Python >= 3.10 gerekir
 source .venv/bin/activate
 pip install -e '.[dev]'
 cp .env.example .env   # isteğe bağlı
@@ -48,16 +50,18 @@ Bu yüzden abonelik modu yalnızca ekibin kendi yerel geliştirme ve demo kullan
 
 ```bash
 # Örnek raf görseli üret (samples/raf.jpg)
-python -m sahaf_ai.channels.cli --make-sample
+python3 -m sahaf_ai.channels.cli --make-sample
 
 # Analiz et, tabloyu ve WhatsApp özetini gör, onayla
-python -m sahaf_ai.channels.cli samples/raf.jpg --shop demo --shelf A1 -v
+python3 -m sahaf_ai.channels.cli samples/raf.jpg --shop demo --shelf A1 -v
 
 # Onay sormadan, bilgi mesajı numarası ile
-python -m sahaf_ai.channels.cli samples/raf.jpg --shop demo --phone 905551112233 --yes
+python3 -m sahaf_ai.channels.cli samples/raf.jpg --shop demo --phone 905551112233 --yes
 ```
 
-Gerçek Claude çağrıları yapılır; maliyeti sınırlamak için `SAHAF_MAX_BUDGET_USD` kullanabilirsiniz.
+Gerçek Claude çağrıları yapılır. Maliyet sınırı `SAHAF_MAX_BUDGET_USD` ile ayarlanır; tanımlı değilse varsayılan 5.0 USD uygulanır (0, negatif ve sonsuz değerler geçersizdir).
+
+Not: `.env` ve `data/` (`SAHAF_DATA_DIR`) çalışma dizinine göre çözülür; komutları her zaman proje klasöründen çalıştırın ya da `SAHAF_DATA_DIR` için mutlak yol verin.
 
 ## WhatsApp webhook
 
@@ -65,7 +69,7 @@ Gerçek Claude çağrıları yapılır; maliyeti sınırlamak için `SAHAF_MAX_B
 uvicorn sahaf_ai.channels.whatsapp_webhook:app --port 8000
 ```
 
-`GET /webhook` Meta doğrulamasını (`WHATSAPP_VERIFY_TOKEN`), `POST /webhook` mesajları karşılar. `WHATSAPP_APP_SECRET` tanımlıysa `X-Hub-Signature-256` imzası doğrulanır. Bekleyen partiler bellekte tutulur; üretimde kalıcı depo gerekir.
+`GET /webhook` Meta doğrulamasını (`WHATSAPP_VERIFY_TOKEN`), `POST /webhook` mesajları karşılar. İmza doğrulaması zorunludur: `WHATSAPP_APP_SECRET` tanımsızsa `POST /webhook` 503 döner; yalnızca yerel geliştirmede `SAHAF_DEV_INSECURE_WEBHOOK=1` ile atlanabilir. `SAHAF_ALLOWED_SENDERS` (virgülle ayrılmış numaralar) doluysa yalnızca bu numaralar işlenir. Bekleyen partiler bellekte tutulur; üretimde kalıcı depo gerekir.
 
 ## Testler
 

@@ -54,3 +54,13 @@ def test_publish_dry_run_and_real(tmp_path):
     assert res[0]["sku"] == l.sku and res[0]["status"] == "exported"
     with pytest.raises(NotImplementedError, match="API"):
         publish_listings([l], dry_run=False, export_dir=tmp_path, batch_name="b1")
+
+
+@pytest.mark.parametrize("bad", ["=HYPERLINK(\"http://x\")", "+1+1", "-2+3", "@SUM(A1)", "\tcmd", "\rcmd"])
+def test_csv_formula_injection_neutralized(tmp_path, bad):
+    l = build_listing(record(title=bad, author=bad, publisher=bad))
+    out = export_listings([l], tmp_path, "inj")
+    rows = list(csv.reader(open(out["csv_path"], encoding="utf-8-sig", newline="")))
+    assert rows[1][1] == "'" + bad and rows[1][2] == "'" + bad and rows[1][3] == "'" + bad
+    # normal metin ve fiyat değişmez
+    assert rows[1][6] == "120" and rows[1][0] == "SHF-A1-20260101-001"

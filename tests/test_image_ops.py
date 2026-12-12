@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 from PIL import Image
 
@@ -37,7 +40,15 @@ def test_crop_basic_and_rotation(photo, tmp_path):
     result = crop_spines(photo, boxes, out)
     assert [b.index for b in result] == [0, 1]
     assert boxes[0].crop_path is None  # orijinal değişmedi
-    assert result[0].crop_path == str(out / "raf_spine_0.jpg")
+    name = Path(result[0].crop_path).name
+    assert Path(result[0].crop_path).parent == out
+    assert re.fullmatch(r"raf_[0-9a-f]{8}_spine_0\.jpg", name)
+    # aynı ada sahip farklı kaynak dosyalar çakışmaz
+    other = tmp_path / "baska"
+    other.mkdir()
+    Image.new("RGB", (400, 200), (1, 2, 3)).save(other / "raf.jpg")
+    again = crop_spines(str(other / "raf.jpg"), boxes[:1], out)
+    assert again[0].crop_path != result[0].crop_path
     with Image.open(result[0].crop_path) as im:
         assert im.size == (200, 100)
     with Image.open(result[1].crop_path) as im:

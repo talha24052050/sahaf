@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Iterable, Literal
 
@@ -27,6 +28,7 @@ from .agents import build_agents
 from .config import Settings, load_settings
 from .mcp_servers import SERVER_TOOLS, build_mcp_servers, tool_name
 from .models import BatchResult, BookRecord
+from .tools.inventory import Inventory
 
 logger = logging.getLogger(__name__)
 
@@ -134,8 +136,14 @@ def build_options(
     *,
     phase: Phase,
     extra_dirs: Iterable[str | Path] = (),
+    approved_skus: Iterable[str] | None = None,
+    allowed_recipient: str | None = None,
 ) -> ClaudeAgentOptions:
-    """Aşamaya göre `ClaudeAgentOptions` kurar."""
+    """Aşamaya göre `ClaudeAgentOptions` kurar.
+
+    `approved_skus` ve `allowed_recipient` yayın aşamasında MCP sunucularına kapatılır (closure);
+    onay kapısı böylece kodda uygulanır. Analiz aşamasında verilmez, yayın/mesaj araçları reddeder.
+    """
     if phase not in ("analyze", "publish"):
         raise ValueError(f"Bilinmeyen aşama: {phase!r}")
 
@@ -144,6 +152,9 @@ def build_options(
     agents = {n: all_agents[n] for n in names}
 
     if phase == "analyze":
+        # `tools` oturumdaki yerleşik araç havuzudur; alt agentlar yalnızca bu havuzdan seçebilir.
+        # Bu yüzden Read burada olmalı. İzin ise yalnızca yola kapsamlı `Read(//dir/**)` kurallarıyla
+        # verilir (dontAsk modunda diğer yollar reddedilir); şef agentın talimatı okumayı alt agentlara bırakır.
         builtin = ["Read", *SUBAGENT_TOOLS]
         mcp_tools = _analyze_tool_names()
         schema = batch_result_schema()
@@ -161,6 +172,11 @@ def build_options(
         if s not in add_dirs:
             add_dirs.append(s)
 
+    # Alt agentların Read'i yalnızca izinli klasörlere açılır (mutlak yol: `//` öneki).
+    read_rules = (
+        [f"Read(/{d.rstrip('/')}/**)" for d in add_dirs] if phase == "analyze" else []
+    )
+
     env: dict[str, str] = {}
     if settings.anthropic_api_key:
         env["ANTHROPIC_API_KEY"] = settings.anthropic_api_key
@@ -169,9 +185,14 @@ def build_options(
         system_prompt=_orchestrator_prompt(),
         model=settings.orchestrator_model,
         agents=agents,
-        mcp_servers=build_mcp_servers(settings),
+        mcp_servers=build_mcp_servers(
+            settings,
+            approved_skus=approved_skus,
+            allowed_recipient=allowed_recipient,
+            allowed_dirs=add_dirs,
+        ),
         tools=builtin,
-        allowed_tools=[*builtin, *mcp_tools],
+        allowed_tools=[*[t for t in builtin if t != "Read"], *read_rules, *mcp_tools],
         permission_mode="dontAsk",
         setting_sources=[],
         cwd=str(settings.data_dir),
@@ -304,6 +325,29 @@ def _validate_images(image_paths: list[str | Path]) -> list[str]:
     return resolved
 
 
+def reconcile_batch(batch: BatchResult, inventory: Inventory) -> BatchResult:
+    """LLM çıktısını envanterle uzlaştırır (yerinde günceller).
+
+    SKU'su olan her kitap için kayıt envanterde aranır: yoksa ya da başka sahafa aitse sku=None,
+    status="needs_review" olur. Varsa sku, fiyat ve durum kayıttan alınır (gerçek kaynak envanterdir).
+    """
+    for book in batch.books:
+        if not book.sku:
+            continue
+        stored = inventory.get_book(book.sku)
+        if stored is None or inventory.get_shop_id(book.sku) != batch.shop_id:
+            logger.warning("Envanterde bulunamayan/başka sahafa ait SKU temizlendi: %s", book.sku)
+            book.sku = None
+            book.status = "needs_review"
+            if "Envanter kaydı bulunamadı" not in book.issues:
+                book.issues.append("Envanter kaydı bulunamadı")
+            continue
+        book.sku = stored.sku
+        book.price = stored.price
+        book.status = stored.status
+    return batch
+
+
 async def run_batch(
     image_paths: list[str | Path],
     *,
@@ -328,6 +372,7 @@ async def run_batch(
     batch = parse_batch_result(result)
     if not batch.image_paths:
         batch.image_paths = paths
+    reconcile_batch(batch, Inventory(settings.db_path))
     return batch
 
 
@@ -348,11 +393,13 @@ async def publish_batch(
     if not approved:
         return []
 
-    options = build_options(settings, phase="publish")
+    options = build_options(
+        settings, phase="publish", approved_skus=approved, allowed_recipient=phone
+    )
     books = [by_sku[s].model_dump(mode="json") for s in approved]
     payload = {
         "shop_id": batch.shop_id,
-        "batch_name": f"{batch.shop_id}-{time.strftime('%Y%m%d-%H%M%S')}",
+        "batch_name": f"{batch.shop_id}-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}",
         "approved_skus": approved,
         "books": books,
         "phone": phone,

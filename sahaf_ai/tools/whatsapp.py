@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -21,6 +22,9 @@ _MIME_EXT = {
     "image/webp": "webp",
     "image/gif": "gif",
 }
+
+
+_MEDIA_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 class WhatsAppError(RuntimeError):
@@ -91,6 +95,8 @@ class WhatsAppClient:
 
     async def download_media(self, media_id: str, out_dir: Path) -> Path:
         """Medyayı indirir ve out_dir/<media_id>.<uzantı> olarak kaydeder."""
+        if not isinstance(media_id, str) or not _MEDIA_ID_RE.fullmatch(media_id):
+            raise ValueError(f"Geçersiz medya kimliği: {media_id!r}")
         if not self._token:
             raise WhatsAppError("Medya indirmek için WhatsApp token'ı gerekli.")
         meta = (await self._request("GET", f"{GRAPH_BASE}/{media_id}")).json()
@@ -98,11 +104,13 @@ class WhatsAppClient:
         if not url:
             raise WhatsAppError(f"Medya adresi alınamadı: {media_id}")
         mime = str(meta.get("mime_type", "")).split(";")[0].strip().lower()
-        ext = _MIME_EXT.get(mime) or (mime.rsplit("/", 1)[-1] if "/" in mime else "bin")
+        ext = _MIME_EXT.get(mime, "bin")
         data = (await self._request("GET", url)).content
         out_dir = Path(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
-        path = out_dir / f"{media_id}.{ext}"
+        path = (out_dir / f"{media_id}.{ext}").resolve()
+        if not path.is_relative_to(out_dir.resolve()):
+            raise ValueError(f"Medya yolu hedef klasörün dışına çıkıyor: {media_id!r}")
         path.write_bytes(data)
         return path
 

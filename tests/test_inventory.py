@@ -76,7 +76,8 @@ def test_find_duplicate_by_title_author(inv):
     saved = inv.add_book(rec(), "s")
     assert inv.find_duplicate("ÇALIKUŞU!", "reşat nuri güntekin")["sku"] == saved.sku
     assert inv.find_duplicate("calikusu", "RESAT NURI GUNTEKIN")["sku"] == saved.sku
-    assert inv.find_duplicate("Çalıkuşu", None)["sku"] == saved.sku
+    # yazar yalnızca bir tarafta varsa mükerrer sayılmaz (temkinli)
+    assert inv.find_duplicate("Çalıkuşu", None) is None
     assert inv.find_duplicate("Çalıkuşu", "Başka Yazar") is None
     assert inv.find_duplicate("Yeşil Gece") is None
     assert inv.find_duplicate("") is None
@@ -84,3 +85,38 @@ def test_find_duplicate_by_title_author(inv):
 
 def test_find_duplicate_empty_db(inv):
     assert inv.find_duplicate("x", isbn="123") is None
+
+
+def test_find_duplicate_both_without_author(inv):
+    saved = inv.add_book(rec(author=None), "s")
+    assert inv.find_duplicate("Çalıkuşu", None)["sku"] == saved.sku
+    assert inv.find_duplicate("Çalıkuşu", "Reşat Nuri Güntekin") is None
+
+
+def test_find_duplicate_different_isbn_is_not_duplicate(inv):
+    inv.add_book(rec(isbn="9786053609445"), "s")
+    assert inv.find_duplicate("Çalıkuşu", "Reşat Nuri Güntekin", isbn="9780000000002") is None
+    # birinde ISBN yoksa başlık+yazar yine eşleşir
+    assert inv.find_duplicate("Çalıkuşu", "Reşat Nuri Güntekin") is not None
+
+
+def test_find_duplicate_scoped_by_shop(inv):
+    saved = inv.add_book(rec(isbn="9786053609445"), "s1")
+    assert inv.find_duplicate("Çalıkuşu", "Reşat Nuri Güntekin", shop_id="s2") is None
+    assert inv.find_duplicate("x", isbn="9786053609445", shop_id="s2") is None
+    assert inv.find_duplicate("Çalıkuşu", "Reşat Nuri Güntekin", shop_id="s1")["sku"] == saved.sku
+    assert inv.find_duplicate("Çalıkuşu", "Reşat Nuri Güntekin")["sku"] == saved.sku
+
+
+def test_add_book_other_shop_sku_rejected(inv):
+    inv.add_book(rec(sku="X1"), "s1")
+    with pytest.raises(ValueError):
+        inv.add_book(rec(title="Ele geçirme", sku="X1"), "s2")
+    assert inv.get_book("X1").title == "Çalıkuşu"
+    assert inv.get_shop_id("X1") == "s1"
+
+
+def test_add_book_shelf_in_sku(inv):
+    saved = inv.add_book(rec(), "s", shelf="B2")
+    assert saved.sku.startswith("SHF-B2-")
+    assert inv.add_book(rec(title="Başka"), "s").sku.startswith("SHF-GENEL-")

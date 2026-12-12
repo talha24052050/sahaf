@@ -8,10 +8,11 @@ sahaf "evet/onay/e" derse hazır SKU'lar yayına alınır; "hayır" derse düzel
 ÜRETİM İÇİN NOTLAR (bu dosya bir demo iskeletidir):
 - Bekleyen partiler `PENDING` sözlüğünde bellekte tutulur; süreç yeniden başlayınca kaybolur.
   Üretimde kalıcı bir depo (SQLite/Redis) ve iş kuyruğu gerekir.
-- İmza doğrulaması: WHATSAPP_APP_SECRET ortam değişkeni tanımlıysa her POST isteğinin
-  X-Hub-Signature-256 başlığı HMAC-SHA256 ile doğrulanır; tanımlı değilse doğrulama
-  atlanır (yalnızca yerel geliştirme için). Üretimde mutlaka tanımlayın.
-- Mesaj tekrarları (Meta aynı olayı yeniden gönderebilir) `_SEEN` ile basitçe elenir.
+- İmza doğrulaması ZORUNLUDUR: WHATSAPP_APP_SECRET ile her POST isteğinin X-Hub-Signature-256
+  başlığı HMAC-SHA256 ile doğrulanır. Secret tanımsızsa istek 503 ile reddedilir; yalnızca yerel
+  geliştirmede SAHAF_DEV_INSECURE_WEBHOOK=1 ile doğrulama atlanabilir.
+- SAHAF_ALLOWED_SENDERS (virgülle ayrılmış numaralar) doluysa yalnızca bu numaralar işlenir.
+- Mesaj tekrarları (Meta aynı olayı yeniden gönderebilir) sınırlı boyutlu `_SEEN` ile elenir.
 """
 
 from __future__ import annotations
@@ -19,7 +20,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
-import os
+import re
+from collections import OrderedDict
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 
@@ -34,10 +36,27 @@ app = FastAPI(title="Sahaf AI WhatsApp webhook")
 
 # gönderen numara -> bekleyen BatchResult (bellek içi; bkz. üretim notları)
 PENDING: dict[str, BatchResult] = {}
-_SEEN: set[str] = set()
+_SEEN: OrderedDict[str, None] = OrderedDict()
+SEEN_MAX = 1000
 
 YES_WORDS = {"evet", "onay", "onaylıyorum", "onayliyorum", "e", "tamam"}
 NO_WORDS = {"hayır", "hayir", "h", "yok"}
+
+
+def _mark_seen(message_id: str) -> bool:
+    """Mesajı görüldü olarak işaretler; daha önce görüldüyse False döner. Boyut SEEN_MAX ile sınırlı."""
+    if message_id in _SEEN:
+        return False
+    _SEEN[message_id] = None
+    while len(_SEEN) > SEEN_MAX:
+        _SEEN.popitem(last=False)
+    return True
+
+
+def _normalize_reply(text: str | None) -> str:
+    """Evet/hayır eşleştirmesi için: küçük harf, kenar boşlukları ve .!?, işaretleri silinir."""
+    cleaned = re.sub(r"[.!?,]", "", (text or "").replace("İ", "i").replace("I", "ı"))
+    return cleaned.strip().lower()
 
 
 def _settings():
@@ -73,19 +92,27 @@ async def process_image(msg: IncomingMessage) -> None:
         settings.ensure_dirs()
         path = await client.download_media(msg.media_id, settings.data_dir / "inbox")
         batch = await run_batch([path], shop_id=msg.sender, settings=settings)
+        replaced = msg.sender in PENDING
         PENDING[msg.sender] = batch
+        if replaced:
+            await client.send_text(
+                msg.sender, "Önceki bekleyen liste iptal edildi; yeni fotoğrafın listesi onay bekliyor."
+            )
         await client.send_text(msg.sender, batch.summary_message)
     except Exception:
         logger.exception("Fotoğraf işlenemedi (gönderen=%s)", msg.sender)
-        await client.send_text(
-            msg.sender, "Fotoğrafı işlerken bir sorun oluştu. Biraz sonra tekrar dener misin?"
-        )
+        try:
+            await client.send_text(
+                msg.sender, "Fotoğrafı işlerken bir sorun oluştu. Biraz sonra tekrar dener misin?"
+            )
+        except Exception:
+            logger.exception("Hata mesajı gönderilemedi (gönderen=%s)", msg.sender)
 
 
 async def process_text(msg: IncomingMessage) -> None:
     settings = _settings()
     client = _client(settings)
-    text = (msg.text or "").strip().lower()
+    text = _normalize_reply(msg.text)
     batch = PENDING.get(msg.sender)
     if text in YES_WORDS:
         if not batch:
@@ -95,13 +122,15 @@ async def process_text(msg: IncomingMessage) -> None:
         if not ready:
             await client.send_text(msg.sender, "Yayına hazır kitap yok; önce kontrol bekleyenleri netleştirelim.")
             return
+        # Çift onayı önlemek için yayından önce çıkar; başarısızsa geri koy.
+        PENDING.pop(msg.sender, None)
         try:
             results = await publish_batch(batch, approved_skus=ready, phone=None, settings=settings)
         except Exception:
             logger.exception("Yayın başarısız (gönderen=%s)", msg.sender)
+            PENDING.setdefault(msg.sender, batch)
             await client.send_text(msg.sender, "İlanları hazırlarken bir sorun oluştu, lütfen tekrar dener misin?")
             return
-        PENDING.pop(msg.sender, None)
         await client.send_text(msg.sender, f"{len(results)} ilan hazırlandı. Teşekkürler!")
     elif text in NO_WORDS:
         # TODO: düzeltme diyaloğu: hangi kitabın neresi yanlış, tek tek sor ve kaydı güncelle.
@@ -116,7 +145,13 @@ async def process_text(msg: IncomingMessage) -> None:
 async def receive(request: Request, background: BackgroundTasks) -> dict:
     """Mesajları alır, hemen 200 döner; ağır işi arka plana bırakır."""
     body = await request.body()
-    secret = os.environ.get("WHATSAPP_APP_SECRET")
+    settings = _settings()
+    secret = settings.whatsapp_app_secret
+    if not secret and not settings.dev_insecure_webhook:
+        raise HTTPException(
+            status_code=503,
+            detail="WHATSAPP_APP_SECRET tanımlı değil; webhook imza doğrulaması olmadan çalışmaz.",
+        )
     if secret and not verify_signature(body, request.headers.get("X-Hub-Signature-256"), secret):
         raise HTTPException(status_code=403, detail="Geçersiz imza")
     try:
@@ -125,10 +160,13 @@ async def receive(request: Request, background: BackgroundTasks) -> dict:
         raise HTTPException(status_code=400, detail="Geçersiz JSON")
 
     accepted = 0
+    allowed = {re.sub(r"\D", "", n) for n in settings.allowed_senders}
     for msg in parse_webhook(payload):
-        if msg.message_id in _SEEN:
+        if allowed and re.sub(r"\D", "", msg.sender) not in allowed:
+            logger.warning("İzinsiz gönderenden mesaj yok sayıldı: %s", msg.sender)
             continue
-        _SEEN.add(msg.message_id)
+        if not _mark_seen(msg.message_id):
+            continue
         if msg.type == "image" and msg.media_id:
             background.add_task(process_image, msg)
             accepted += 1

@@ -63,3 +63,21 @@ def test_parse_webhook():
     assert [(m.type, m.text, m.media_id) for m in msgs] == [
         ("text", "merhaba", None), ("image", "raf 1", "M9")]
     assert parse_webhook({}) == []
+
+
+@pytest.mark.parametrize("bad", ["../evil", "a/b", "a b", "", "x\\y", "..", "m.jpg"])
+async def test_download_media_rejects_bad_id(tmp_path, bad):
+    async with mk(lambda r: httpx.Response(200, json={})) as c:
+        with pytest.raises(ValueError):
+            await WhatsAppClient("TOK", "PID", client=c).download_media(bad, tmp_path)
+
+
+async def test_download_media_ext_allow_list(tmp_path):
+    def handler(req: httpx.Request):
+        if req.url.host == "graph.facebook.com":
+            return httpx.Response(200, json={"url": "https://x.example/d", "mime_type": "image/../../etc"})
+        return httpx.Response(200, content=b"d")
+
+    async with mk(handler) as c:
+        p = await WhatsAppClient("TOK", "PID", client=c).download_media("M1", tmp_path)
+    assert p.name == "M1.bin" and p.parent == tmp_path.resolve()
