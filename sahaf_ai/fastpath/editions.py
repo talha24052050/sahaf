@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import dataclass, field
 
 from sahaf_ai.models import BookCandidate
@@ -25,6 +26,7 @@ class Book:
     guven: float = 0.5
     katalogda: bool = False
     options: list[BookCandidate] = field(default_factory=list)  # boş değilse sahafa sorulacak
+    teyitli: bool = False  # sahaf okumayı onayladı/düzeltti
 
     @property
     def needs_choice(self) -> bool:
@@ -79,7 +81,16 @@ async def resolve(read: SpineRead, *, search=catalog.search_books) -> Book:
     return book
 
 
-async def resolve_all(reads: list[SpineRead], *, search=catalog.search_books, concurrency: int = 5) -> list[Book]:
+def catalog_enabled() -> bool:
+    """Katalog araması varsayılan olarak kapalı (Türkçe ikinci el kitaplarda alakasız baskılar getiriyor)."""
+    return os.environ.get("SAHAF_CATALOG", "0") == "1"
+
+
+async def resolve_all(reads: list[SpineRead], *, search=None, concurrency: int = 5) -> list[Book]:
+    if search is None:
+        if not catalog_enabled():
+            return [Book(baslik=r.baslik, yazar=r.yazar, yayinevi=r.yayinevi, guven=r.guven) for r in reads]
+        search = catalog.search_books
     sem = asyncio.Semaphore(concurrency)
 
     async def one(r: SpineRead) -> Book:

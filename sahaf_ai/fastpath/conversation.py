@@ -36,9 +36,10 @@ class Session:
     books: list[Book] = field(default_factory=list)
     batch: str = ""
     updated: float = field(default_factory=time.time)
+    last_text: str = ""
 
     def pending(self) -> list[int]:
-        return [i for i, b in enumerate(self.books) if b.needs_choice]
+        return [i for i, b in enumerate(self.books) if b.needs_choice or (b.guven < LOW_CONFIDENCE and not b.teyitli)]
 
 
 def _line(i: int, b: Book, store: Store, shop: str) -> str:
@@ -47,13 +48,21 @@ def _line(i: int, b: Book, store: Store, shop: str) -> str:
     if meta:
         line += f" ({meta})"
     flags = []
-    if b.guven < LOW_CONFIDENCE:
+    if b.guven < LOW_CONFIDENCE and not b.teyitli:
         flags.append("⚠️ emin değilim")
-    if not b.katalogda:
-        flags.append("katalogda yok")
     if store.exists(shop, b):
         flags.append("🔁 zaten mağazada")
     return line + (f"  [{', '.join(flags)}]" if flags else "")
+
+
+def check_question(i: int, b: Book) -> str:
+    seen = f"“{b.baslik}”" + (f" — {b.yazar}" if b.yazar else "")
+    return (
+        f"❓ {i}. kitabı tam okuyamadım. {seen} olarak okudum, doğru mu?\n"
+        "• Doğruysa: *evet*\n"
+        "• Değilse doğrusunu yazın: *Kitap Adı - Yazar*\n"
+        "• Listeden çıkarmak için: *çıkar*"
+    )
 
 
 def question(b: Book) -> str:
@@ -64,6 +73,10 @@ def question(b: Book) -> str:
     lines.append("0) Hiçbiri / emin değilim")
     lines.append("Numarayı yazın.")
     return "\n".join(lines)
+
+
+def text_orig(s: Session) -> str:
+    return s.last_text
 
 
 class Conversation:
@@ -96,6 +109,7 @@ class Conversation:
     async def on_text(self, sender: str, text: str) -> list[Out]:
         s = self.session(sender)
         t = (text or "").strip().lower()
+        s.last_text = (text or "").strip()
         if s.state == "asking":
             return self._answer(s, t)
         if s.state == "confirm":
@@ -107,6 +121,19 @@ class Conversation:
         if not pending:
             return self._next(s)
         b = s.books[pending[0]]
+        if not b.needs_choice:  # düşük güvenli okuma teyidi
+            if t in ("evet", "e", "doğru", "dogru", "tamam", "ok"):
+                b.teyitli = True
+            elif t in ("çıkar", "cikar", "sil", "hayır", "hayir"):
+                s.books.pop(pending[0])
+                if not s.books:
+                    s.state = "idle"
+                    return [Out("Listede kitap kalmadı. Yeni bir fotoğraf gönderebilirsiniz.")]
+            elif t:
+                baslik, _, yazar = text_orig(s).partition(" - ")
+                b.baslik, b.yazar = baslik.strip() or b.baslik, yazar.strip() or b.yazar
+                b.teyitli, b.guven = True, 1.0
+            return self._next(s)
         m = re.fullmatch(r"\s*(\d+)\s*\)?\s*", t)
         if not m or int(m.group(1)) > len(b.options):
             return [Out(f"Lütfen 0 ile {len(b.options)} arasında bir numara yazın.\n\n" + question(b))]
@@ -121,7 +148,8 @@ class Conversation:
         pending = s.pending()
         if pending:
             s.state = "asking"
-            return [Out(question(s.books[pending[0]]))]
+            b = s.books[pending[0]]
+            return [Out(question(b) if b.needs_choice else check_question(pending[0] + 1, b))]
         s.state = "confirm"
         return [self._summary(s)]
 

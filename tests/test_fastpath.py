@@ -68,8 +68,10 @@ async def test_full_flow(convo):
     assert "arasında bir numara" in outs[0].text
 
     outs = await convo.on_text("whatsapp:+90", "2")
+    assert "tam okuyamadım" in outs[0].text and "Tutunamayanlar" in outs[0].text
+    outs = await convo.on_text("whatsapp:+90", "evet")
     summary = outs[0]
-    assert "Liste hazır" in summary.text and "2019" in summary.text and "emin değilim" in summary.text
+    assert "Liste hazır" in summary.text and "2019" in summary.text and "emin değilim" not in summary.text
     assert summary.media_url.startswith("https://demo.test/exports/") and summary.media_url.endswith(".csv")
 
     outs = await convo.on_text("whatsapp:+90", "çıkar 2")
@@ -83,6 +85,7 @@ async def test_full_flow(convo):
     # aynı kitap tekrar gelirse atlanır
     await convo.on_image("whatsapp:+90", b"img", "image/jpeg")
     await convo.on_text("whatsapp:+90", "2")
+    await convo.on_text("whatsapp:+90", "çıkar")
     outs = await convo.on_text("whatsapp:+90", "evet")
     assert "zaten mağazadaydı" in outs[0].text
 
@@ -160,6 +163,7 @@ async def test_telegram_bot_flow(convo, tmp_path):
     names = [n for n, _ in sent]
     assert names.count("sendMessage") >= 2  # "aldım" + okundu/baskı sorusu
     await bot.handle({"chat": {"id": 42}, "text": "2"})
+    await bot.handle({"chat": {"id": 42}, "text": "evet"})  # düşük güvenli okuma teyidi
     assert "sendDocument" in [n for n, _ in sent]  # özetle birlikte CSV gider
     assert all(b"*" not in body for n, body in sent if n == "sendMessage")
 
@@ -182,3 +186,18 @@ async def test_read_shelf_uses_agent_sdk_without_key(monkeypatch):
 
     monkeypatch.setattr(vision, "read_shelf_agent_sdk", fake)
     assert (await vision.read_shelf(b"i"))[0].baslik == "X"
+
+
+async def test_catalog_off_low_confidence_correction(tmp_path, monkeypatch):
+    monkeypatch.delenv("SAHAF_CATALOG", raising=False)
+
+    async def reader(image, media_type):
+        return [SpineRead("Kürk Mantolu Madonna", "Sabahattin Ali", guven=0.95), SpineRead("Tutnamaylr", "", guven=0.3)]
+
+    c = Conversation(Store(tmp_path / "m.db"), tmp_path / "e", "https://d.t", "S", reader=reader)
+    outs = await c.on_image("u", b"i", "image/jpeg")
+    assert "2 kitap" in outs[0].text and "2. kitabı tam okuyamadım" in outs[1].text  # katalog sorusu yok
+    outs = await c.on_text("u", "Tutunamayanlar - Oğuz Atay")
+    assert "Liste hazır" in outs[0].text and "*Tutunamayanlar* — Oğuz Atay" in outs[0].text
+    outs = await c.on_text("u", "evet")
+    assert "2 kitap mağazaya eklendi" in outs[0].text
