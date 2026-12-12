@@ -200,9 +200,9 @@ main{padding:24px 32px;display:grid;grid-template-columns:repeat(auto-fill,minma
 .empty{grid-column:1/-1;text-align:center;color:var(--muted);padding:80px 0;font-family:system-ui,sans-serif}
 </style></head><body>
 <div class="demo">Bu sayfa COSMOPOL Hackathon için hazırlanmış bir demodur; gerçek bir satış platformu değildir.</div>
-<header><div><h1>Sahaf <span>Pazarı</span></h1><div class="sub">{{SHOP}} · WhatsApp'tan gelen raf fotoğraflarıyla otomatik listelenen kitaplar</div></div>
+<header><div><h1>Sahaf <span>Pazarı</span></h1><div class="sub">{{SHOP}} · Telegram'dan gelen raf fotoğraflarıyla otomatik listelenen kitaplar</div></div>
 <div class="stats"><b id="count">0</b> kitap &nbsp; <input id="q" placeholder="Kitap ya da yazar ara…"></div></header>
-<main id="grid"><div class="empty">Henüz kitap yok. Sahaf WhatsApp'tan bir raf fotoğrafı gönderip onaylayınca burada belirecek.</div></main>
+<main id="grid"><div class="empty">Henüz kitap yok. Sahaf Telegram'dan bir raf fotoğrafı gönderip onaylayınca burada belirecek.</div></main>
 <script>
 const seen=new Set();let first=true,data=[];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -211,7 +211,7 @@ const meta=[b.yayinevi,b.yil].filter(Boolean).map(esc).join(' · ');
 return `<div class="card${isNew?' new':''}"><div class="cover">${esc(b.baslik)}${img}</div><div class="body"><div class="t">${esc(b.baslik)}</div><div class="a">${esc(b.yazar)}</div>${meta?`<div class="m">${meta}</div>`:''}${(Date.now()/1000-b.created_at)<120?'<span class="badge">Yeni</span>':''}</div></div>`}
 function render(){const q=document.getElementById('q').value.toLocaleLowerCase('tr');const rows=data.filter(b=>!q||(b.baslik+' '+(b.yazar||'')).toLocaleLowerCase('tr').includes(q));
 document.getElementById('count').textContent=data.length;const g=document.getElementById('grid');
-if(!rows.length){g.innerHTML='<div class="empty">'+(data.length?'Sonuç yok.':'Henüz kitap yok. Sahaf WhatsApp\\'tan bir raf fotoğrafı gönderip onaylayınca burada belirecek.')+'</div>';return}
+if(!rows.length){g.innerHTML='<div class="empty">'+(data.length?'Sonuç yok.':'Henüz kitap yok. Sahaf Telegram\\'dan bir raf fotoğrafı gönderip onaylayınca burada belirecek.')+'</div>';return}
 g.innerHTML=rows.map(b=>{const n=!first&&!seen.has(b.id);seen.add(b.id);return card(b,n)}).join('');first=false}
 async function load(){try{const r=await fetch('/api/kitaplar');data=await r.json();render()}catch(e){}}
 document.getElementById('q').addEventListener('input',render);load();setInterval(load,3000);
