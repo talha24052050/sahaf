@@ -37,7 +37,7 @@ SADECE şu JSON nesnesini döndür, başka bir şey yazma:
 @dataclass
 class PriceResult:
     onerilen_try: float
-    yeni_fiyat_try: float
+    yeni_fiyat_try: float | None  # tahmini fiyatta None
     kaynak_ad: str = ""
     kaynak_url: str = ""
 
@@ -91,11 +91,23 @@ async def research_price(baslik: str, yazar: str = "", yayinevi: str = "", *, sd
     return None
 
 
+ESTIMATE_SOURCE = "Tahmini"
+
+
+def estimate_price(yayinevi: str = "") -> PriceResult:
+    """Web'de fiyat bulunamayınca sezgisel ikinci el tahmini (her kitap fiyatlı görünsün)."""
+    from sahaf_ai.tools.pricing import suggest_price
+
+    s = suggest_price(year=None, publisher=yayinevi or None)
+    return PriceResult(float(s.amount_try), None, ESTIMATE_SOURCE, "")
+
+
 async def price_worker(store, *, research=research_price, concurrency: int = 3, idle: float = 5.0, item_timeout: float = 120.0, once: bool = False) -> None:
     """Fiyatı olmayan kitapları arka planda araştırır. SAHAF_PRICES=0 ile kapalı.
 
-    Geçici hatada (ör. ağ) kitap bekleyen olarak kalır ve sonra yeniden denenir;
-    iki kez hata veren kitap 'yok' olarak işaretlenir.
+    Önce aynı yayınevinin baskısı aranır; bulunamazsa yayınevi şartı olmadan bir kez daha.
+    O da olmazsa tahmini fiyat yazılır: hiçbir kitap fiyatsız kalmaz. Geçici hatada (ör. ağ)
+    kitap bekleyen olarak kalır ve sonra yeniden denenir; iki kez hata veren kitaba tahmin yazılır.
     """
     import asyncio
 
@@ -104,15 +116,19 @@ async def price_worker(store, *, research=research_price, concurrency: int = 3, 
 
     async def one(row: dict) -> None:
         async with sem:
+            baslik, yazar, yayinevi = row["baslik"], row.get("yazar") or "", row.get("yayinevi") or ""
             try:
-                r = await asyncio.wait_for(research(row["baslik"], row.get("yazar") or "", row.get("yayinevi") or ""), item_timeout)
+                r = await asyncio.wait_for(research(baslik, yazar, yayinevi), item_timeout)
+                if r is None and yayinevi:
+                    r = await asyncio.wait_for(research(baslik, yazar, ""), item_timeout)
+                r = r or estimate_price(yayinevi)
                 store.set_price(row["id"], r)
-                logger.info("Fiyat: %s -> %s", row["baslik"], f"{r.onerilen_try:g} TL" if r else "bulunamadı")
+                logger.info("Fiyat: %s -> %g TL (%s)", baslik, r.onerilen_try, r.kaynak_ad or "-")
             except Exception as exc:
                 failures[row["id"]] = failures.get(row["id"], 0) + 1
-                logger.warning("Fiyat araştırması hata verdi (%s): %s", row["baslik"], exc)
+                logger.warning("Fiyat araştırması hata verdi (%s): %s", baslik, exc)
                 if failures[row["id"]] >= 2:
-                    store.set_price(row["id"], None)
+                    store.set_price(row["id"], estimate_price(yayinevi))
 
     while True:
         rows = store.pending_prices(concurrency)

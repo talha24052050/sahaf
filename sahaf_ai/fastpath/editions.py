@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import os
 import logging
+import re
+from pathlib import Path
 from dataclasses import dataclass, field
 
 from sahaf_ai.models import BookCandidate
@@ -112,11 +114,15 @@ OL_COVER = "https://covers.openlibrary.org/b/id/{}-M.jpg"
 
 
 _PUB_ALIASES = {"yky": "yapi kredi", "is bankasi": "turkiye is bankasi", "iletisim": "iletisim"}
-_PUB_STOP = {"yayinlari", "yayinevi", "yayincilik", "yayin", "kitabevi", "kitaplari", "kultur", "turkiye", "ve", "the", "press"}
+_PUB_STOP = {
+    "yayinlari", "yayinevi", "yayincilik", "yayin", "kitabevi", "kitaplari", "kultur", "turkiye", "ve", "the", "press",
+    # dizi adları yayınevi değildir; başka yayınevleriyle yanlış eşleşmesin
+    "hasan", "ali", "yucel", "klasikler", "klasik", "dizisi", "modern", "seri", "serisi",
+}
 
 
 def _pub_tokens(name: str) -> set[str]:
-    f = catalog._fold(name or "")
+    f = catalog._fold(re.sub(r"\(.*?\)", " ", name or ""))  # "(… Dizisi)" gibi parantezleri at
     for k, v in _PUB_ALIASES.items():
         if k in f.split() or f == k:
             f = f"{f} {v}"
@@ -181,11 +187,35 @@ async def find_cover(client, baslik: str, yazar: str = "", yayinevi: str = "") -
     return await _openlibrary_cover(client, baslik, yazar, yayinevi)
 
 
+def cover_dir() -> Path:
+    return Path(os.environ.get("SAHAF_DATA_DIR", "data")).expanduser().resolve() / "kapaklar"
+
+
+def local_cover(baslik: str, directory: Path | None = None) -> str | None:
+    """`data/kapaklar/<başlık-slug>.jpg` varsa onun adresi (`/kapaklar/...`).
+
+    Önce birebir ad, sonra okunan başlığın içinde tam kelimelerle geçen en uzun ad (ör. alt başlıklı okuma) aranır.
+    """
+    d = directory or cover_dir()
+    want = _fold(baslik)
+    if not want or not d.is_dir():
+        return None
+    names = {p.stem: p.name for p in d.glob("*.jpg")}
+    folded = {_fold(stem.replace("-", " ")): name for stem, name in names.items()}
+    if want in folded:
+        return f"/kapaklar/{folded[want]}"
+    near = [f for f in folded if len(f) >= 5 and f" {f} " in f" {want} "]  # kapak adı okunan başlığın içinde
+    return f"/kapaklar/{folded[max(near, key=len)]}" if near else None
+
+
 async def attach_covers(books: list[Book], *, finder=find_cover, timeout: float = 12.0) -> None:
     """Kitaplara kapak resmi ekler. Hata/zaman aşımında kapaksız devam eder (sohbeti bekletmez).
 
     SAHAF_COVERS=0 ile kapatılır.
     """
+    for b in books:  # önce elimizdeki gerçek kapaklar (doğru yayınevi baskısı)
+        b.kapak = b.kapak or local_cover(b.baslik)
+    books = [b for b in books if not b.kapak]
     if os.environ.get("SAHAF_COVERS", "1") == "0" or not books:
         return
     import httpx

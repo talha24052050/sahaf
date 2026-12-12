@@ -421,5 +421,51 @@ async def test_price_worker_fills_store(tmp_path):
     await _prices.price_worker(st, research=research, idle=0, once=True)
     rows = {r["baslik"]: r for r in st.list()}
     assert rows["Huzur"]["fiyat"] == 85 and rows["Huzur"]["fiyat_durum"] == "ok"
-    assert rows["Bulunmaz"]["fiyat_durum"] == "yok"
-    assert rows["Bozuk"]["fiyat_durum"] == "yok"  # iki hatadan sonra
+    # bulunamayan ve iki kez hata veren kitap da fiyatsız kalmaz: tahmini fiyat
+    for t in ("Bulunmaz", "Bozuk"):
+        assert rows[t]["fiyat_durum"] == "ok" and rows[t]["fiyat"] > 0 and rows[t]["fiyat_kaynak"] == "Tahmini"
+        assert rows[t]["fiyat_yeni"] is None
+
+
+async def test_price_worker_retries_without_publisher(tmp_path):
+    st = Store(tmp_path / "m.db")
+    st.add_many("S", [editions.Book(baslik="Huzur", yayinevi="Nadir Yayınevi")])
+    calls = []
+
+    async def research(baslik, yazar, yayinevi):
+        calls.append(yayinevi)
+        return _prices.PriceResult(90, 170, "D&R", "") if not yayinevi else None
+
+    await _prices.price_worker(st, research=research, idle=0, once=True)
+    assert calls == ["Nadir Yayınevi", ""]
+    assert st.list()[0]["fiyat"] == 90
+
+
+def test_local_cover_matches_title(tmp_path):
+    (tmp_path / "eugenie-grandet.jpg").write_bytes(b"x")
+    (tmp_path / "vadideki-zambak.jpg").write_bytes(b"x")
+    assert editions.local_cover("Eugénie Grandet", tmp_path) == "/kapaklar/eugenie-grandet.jpg"
+    assert editions.local_cover("EUGENIE GRANDET (Roman)", tmp_path) == "/kapaklar/eugenie-grandet.jpg"
+    assert editions.local_cover("Zambak", tmp_path) is None  # kısmi başka kitaba kapak vermez
+    assert editions.local_cover("Huzur", tmp_path) is None
+
+
+async def test_attach_covers_prefers_local(tmp_path, monkeypatch):
+    (tmp_path / "kapaklar").mkdir()
+    (tmp_path / "kapaklar" / "pierrette.jpg").write_bytes(b"x")
+    monkeypatch.setenv("SAHAF_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SAHAF_COVERS", "1")
+    asked = []
+
+    async def finder(client, baslik, yazar, yayinevi):
+        asked.append(baslik)
+        return None
+
+    books = [editions.Book(baslik="Pierrette"), editions.Book(baslik="Huzur")]
+    await editions.attach_covers(books, finder=finder)
+    assert books[0].kapak == "/kapaklar/pierrette.jpg" and asked == ["Huzur"]
+
+
+def test_publisher_series_words_do_not_match():
+    assert not editions.publisher_matches("İş Bankası Kültür Yayınları (Hasan Âli Yücel Klasikler Dizisi)", ["Can Klasikler Dizisi"])
+    assert editions.publisher_matches("İş Bankası Kültür Yayınları (Hasan Âli Yücel Klasikler Dizisi)", ["Türkiye İş Bankası Kültür Yayınları"])
