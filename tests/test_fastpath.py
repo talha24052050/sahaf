@@ -317,3 +317,55 @@ def test_cover_route_serves_only_local_jpgs(tmp_path, monkeypatch):
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
     assert c.get("/kapaklar/yok.jpg").status_code == 404
     assert c.get("/kapaklar/..%2F.env").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Telegram: geçici bağlantı hataları fotoğraf işlemeyi düşürmemeli
+# ---------------------------------------------------------------------------
+
+async def test_telegram_retries_connect_errors(monkeypatch):
+    import httpx
+
+    from sahaf_ai.channels import telegram_bot
+
+    monkeypatch.setattr(telegram_bot, "RETRY_DELAY", 0)
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise httpx.ConnectError("tls")
+        return httpx.Response(200, json={"ok": True, "result": {}})
+
+    bot = telegram_bot.TelegramBot("t", conversation=None, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    assert (await bot.call("sendMessage", data={"chat_id": "1", "text": "x"}))["ok"]
+    assert calls["n"] == 3
+
+
+async def test_telegram_photo_survives_failed_ack(monkeypatch):
+    import httpx
+
+    from sahaf_ai.channels import telegram_bot
+    from sahaf_ai.fastpath.conversation import Out
+
+    monkeypatch.setattr(telegram_bot, "RETRY_DELAY", 0)
+    sent = []
+
+    def handler(request):
+        if request.url.path.endswith("/sendMessage"):
+            body = request.content.decode()
+            if "okuyorum" in httpx.QueryParams(body).get("text", ""):
+                raise httpx.ConnectError("tls")  # bilgi mesajı hep düşsün
+            sent.append(httpx.QueryParams(body)["text"])
+            return httpx.Response(200, json={"ok": True, "result": {}})
+        if request.url.path.endswith("/getFile"):
+            return httpx.Response(200, json={"ok": True, "result": {"file_path": "p.jpg"}})
+        return httpx.Response(200, content=b"img")
+
+    class Conv:
+        async def on_image(self, chat, image, mt):
+            return [Out("📖 3 kitap okudum.")]
+
+    bot = telegram_bot.TelegramBot("t", Conv(), client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    await bot.handle({"chat": {"id": 1}, "photo": [{"file_id": "f"}]})
+    assert sent == ["📖 3 kitap okudum."]

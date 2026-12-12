@@ -30,6 +30,11 @@ def _split(text: str, limit: int = MAX_TEXT) -> list[str]:
     return split_body(text, limit)
 
 
+# İstek sunucuya ulaşmadan oluşan hatalar: yeniden denemek mesajı iki kez göndermez.
+RETRYABLE = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+RETRY_DELAY = 1.0
+
+
 class TelegramBot:
     def __init__(self, token: str, conversation: Conversation, *, allowed: set[str] | None = None, client: httpx.AsyncClient | None = None):
         self.api = f"https://api.telegram.org/bot{token}"
@@ -40,8 +45,19 @@ class TelegramBot:
         self.offset = 0
         self.locks: dict[str, asyncio.Lock] = {}
 
+    async def _retry(self, fn, what: str, attempts: int = 3):
+        """Bağlantı kurulamadığında (istek gitmeden) kısa aralıklarla yeniden dener."""
+        for i in range(attempts):
+            try:
+                return await fn()
+            except RETRYABLE as exc:
+                if i == attempts - 1:
+                    raise
+                logger.warning("Telegram %s bağlantı hatası (%s), %d. deneme…", what, type(exc).__name__, i + 2)
+                await asyncio.sleep(RETRY_DELAY * (i + 1))
+
     async def call(self, method: str, **kw) -> dict:
-        r = await self.client.post(f"{self.api}/{method}", **kw)
+        r = await self._retry(lambda: self.client.post(f"{self.api}/{method}", **kw), method)
         data = r.json()
         if not data.get("ok"):
             logger.error("Telegram %s hatası: %s", method, data)
@@ -58,7 +74,7 @@ class TelegramBot:
     async def download(self, file_id: str) -> bytes:
         info = await self.call("getFile", data={"file_id": file_id})
         path = info["result"]["file_path"]
-        r = await self.client.get(f"{self.file_api}/{path}")
+        r = await self._retry(lambda: self.client.get(f"{self.file_api}/{path}"), "dosya indirme")
         r.raise_for_status()
         return r.content
 
@@ -72,7 +88,10 @@ class TelegramBot:
                 photo = msg.get("photo")
                 doc = msg.get("document") if (msg.get("document") or {}).get("mime_type", "").startswith("image/") else None
                 if photo or doc:
-                    await self.send(chat_id, Out("📷 Fotoğrafı aldım, kitapları okuyorum… (yaklaşık 20-40 sn)"))
+                    try:  # bilgi mesajı gidemese de okumaya devam et
+                        await self.send(chat_id, Out("📷 Fotoğrafı aldım, kitapları okuyorum… (yaklaşık 20-40 sn)"))
+                    except Exception:
+                        logger.warning("Bilgi mesajı gönderilemedi", exc_info=True)
                     file_id = photo[-1]["file_id"] if photo else doc["file_id"]
                     media_type = "image/jpeg" if photo else doc.get("mime_type", "image/jpeg")
                     outs = await self.conversation.on_image(chat_id, await self.download(file_id), media_type)
@@ -82,7 +101,10 @@ class TelegramBot:
                 logger.exception("Mesaj işlenemedi")
                 outs = [Out("Bir hata oldu, lütfen tekrar dener misiniz? 🙏")]
             for out in outs:
-                await self.send(chat_id, out)
+                try:
+                    await self.send(chat_id, out)
+                except Exception:
+                    logger.exception("Cevap gönderilemedi")
 
     async def poll_once(self, timeout: int = 30) -> int:
         data = await self.call("getUpdates", data={"offset": self.offset, "timeout": timeout, "allowed_updates": '["message"]'})
