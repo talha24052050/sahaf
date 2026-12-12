@@ -35,6 +35,9 @@ class Store:
                     shop TEXT NOT NULL, baslik TEXT NOT NULL, yazar TEXT, yayinevi TEXT,
                     yil INTEGER, isbn TEXT, key TEXT NOT NULL, created_at REAL NOT NULL)"""
             )
+            cols = {r[1] for r in c.execute("PRAGMA table_info(listings)")}
+            if "kapak" not in cols:  # eski veritabanları için
+                c.execute("ALTER TABLE listings ADD COLUMN kapak TEXT")
 
     def _conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path)
@@ -63,8 +66,8 @@ class Store:
                     skipped += 1
                     continue
                 c.execute(
-                    "INSERT INTO listings (shop, baslik, yazar, yayinevi, yil, isbn, key, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                    (shop, b.baslik, b.yazar, b.yayinevi, b.yil, b.isbn, k, now),
+                    "INSERT INTO listings (shop, baslik, yazar, yayinevi, yil, isbn, key, created_at, kapak) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (shop, b.baslik, b.yazar, b.yayinevi, b.yil, b.isbn, k, now, b.kapak),
                 )
                 added += 1
         return added, skipped

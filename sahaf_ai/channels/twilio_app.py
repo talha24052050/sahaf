@@ -206,7 +206,7 @@ main{padding:24px 32px;display:grid;grid-template-columns:repeat(auto-fill,minma
 <script>
 const seen=new Set();let first=true,data=[];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function card(b,isNew){const img=b.isbn?`<img src="https://covers.openlibrary.org/b/isbn/${esc(b.isbn)}-M.jpg?default=false" onerror="this.remove()" alt="">`:'';
+function card(b,isNew){const src=b.kapak||(b.isbn?`https://covers.openlibrary.org/b/isbn/${b.isbn}-M.jpg?default=false`:'');const img=src?`<img src="${esc(src)}" onerror="this.remove()" alt="">`:'';
 const meta=[b.yayinevi,b.yil].filter(Boolean).map(esc).join(' · ');
 return `<div class="card${isNew?' new':''}"><div class="cover">${esc(b.baslik)}${img}</div><div class="body"><div class="t">${esc(b.baslik)}</div><div class="a">${esc(b.yazar)}</div>${meta?`<div class="m">${meta}</div>`:''}${(Date.now()/1000-b.created_at)<120?'<span class="badge">Yeni</span>':''}</div></div>`}
 function render(){const q=document.getElementById('q').value.toLocaleLowerCase('tr');const rows=data.filter(b=>!q||(b.baslik+' '+(b.yazar||'')).toLocaleLowerCase('tr').includes(q));

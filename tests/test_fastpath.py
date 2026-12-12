@@ -236,3 +236,42 @@ def test_shrink_image_keeps_small_and_invalid():
     small = _jpeg(800, 600)
     assert shrink_image(small, "image/jpeg") == (small, "image/jpeg")
     assert shrink_image(b"not an image", "image/png") == (b"not an image", "image/png")
+
+
+# ---------------------------------------------------------------------------
+# Kapak resimleri (Open Library) — testlerde ağ çağrısı yapılmaz
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _no_cover_network(monkeypatch):
+    monkeypatch.setenv("SAHAF_COVERS", "0")
+
+
+async def test_attach_covers_sets_url_and_survives_errors(monkeypatch):
+    monkeypatch.setenv("SAHAF_COVERS", "1")
+    books = [editions.Book(baslik="Huzur", yazar="Tanpınar"), editions.Book(baslik="Bozuk")]
+
+    async def finder(client, baslik, yazar=""):
+        if baslik == "Bozuk":
+            raise RuntimeError("ağ hatası")
+        return "https://covers.openlibrary.org/b/id/1-M.jpg"
+
+    await editions.attach_covers(books, finder=finder)
+    assert books[0].kapak == "https://covers.openlibrary.org/b/id/1-M.jpg"
+    assert books[1].kapak is None
+
+
+async def test_attach_covers_disabled_by_env(monkeypatch):
+    books = [editions.Book(baslik="Huzur")]
+
+    async def finder(*a, **k):
+        raise AssertionError("çağrılmamalı")
+
+    await editions.attach_covers(books, finder=finder)
+    assert books[0].kapak is None
+
+
+def test_store_saves_cover(tmp_path):
+    st = Store(tmp_path / "m.db")
+    st.add_many("S", [editions.Book(baslik="Huzur", kapak="https://x/1.jpg")])
+    assert st.list()[0]["kapak"] == "https://x/1.jpg"
