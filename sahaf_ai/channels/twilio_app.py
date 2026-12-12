@@ -48,6 +48,7 @@ def _env(name: str, default: str = "") -> str:
 
 DATA_DIR = Path(_env("SAHAF_DATA_DIR", "data")).expanduser().resolve()
 EXPORT_DIR = DATA_DIR / "exports"
+COVER_DIR = DATA_DIR / "kapaklar"  # kendi sunucumuzdan verilen kapak resimleri
 SHOP = _env("SAHAF_SHOP_NAME", "Demo Sahaf")
 
 
@@ -72,6 +73,19 @@ async def _start_telegram() -> None:
     bot = from_env(conversation)
     if bot:
         _bot_task = asyncio.create_task(bot.run())
+
+
+_price_task: asyncio.Task | None = None
+
+
+@app.on_event("startup")
+async def _start_prices() -> None:
+    """Fiyatı olmayan kitapları web aramasıyla arka planda fiyatlandırır (SAHAF_PRICES=0 ile kapalı)."""
+    global _price_task
+    if _env("SAHAF_PRICES", "1") != "0":
+        from sahaf_ai.fastpath.prices import price_worker
+
+        _price_task = asyncio.create_task(price_worker(store))
 
 
 # ---------------------------------------------------------------- Twilio yardımcıları
@@ -160,6 +174,16 @@ async def export_file(name: str) -> FileResponse:
     return FileResponse(path, media_type="text/csv", filename=name)
 
 
+@app.get("/kapaklar/{name}")
+async def cover_file(name: str) -> FileResponse:
+    if not re.fullmatch(r"[\w\-]+\.jpg", name):
+        raise HTTPException(404)
+    path = COVER_DIR / name
+    if not path.is_file():
+        raise HTTPException(404)
+    return FileResponse(path, media_type="image/jpeg")
+
+
 @app.get("/api/kitaplar")
 async def api_books() -> JSONResponse:
     return JSONResponse(store.list())
@@ -196,22 +220,23 @@ main{padding:24px 32px;display:grid;grid-template-columns:repeat(auto-fill,minma
 .cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .body{padding:10px 12px 14px;font-family:system-ui,sans-serif}
 .t{font-weight:600;font-size:14px;line-height:1.3}.a{color:var(--muted);font-size:13px;margin-top:3px}
-.m{color:var(--muted);font-size:12px;margin-top:6px}.badge{display:inline-block;background:var(--accent);color:#fff;font-size:11px;padding:2px 7px;border-radius:999px;margin-top:8px}
+.m{color:var(--muted);font-size:12px;margin-top:6px}.pr{margin-top:8px;font-weight:700;font-size:16px;color:var(--accent)}.pr span{display:block;font-weight:400;font-size:11px;color:var(--muted);margin-top:2px}.pr a{color:inherit}.pr.wait{font-weight:400;font-size:12px;color:var(--muted);font-style:italic}.badge{display:inline-block;background:var(--accent);color:#fff;font-size:11px;padding:2px 7px;border-radius:999px;margin-top:8px}
 .empty{grid-column:1/-1;text-align:center;color:var(--muted);padding:80px 0;font-family:system-ui,sans-serif}
 </style></head><body>
 <div class="demo">Bu sayfa COSMOPOL Hackathon için hazırlanmış bir demodur; gerçek bir satış platformu değildir.</div>
-<header><div><h1>Sahaf <span>Pazarı</span></h1><div class="sub">{{SHOP}} · WhatsApp'tan gelen raf fotoğraflarıyla otomatik listelenen kitaplar</div></div>
+<header><div><h1>Sahaf <span>Pazarı</span></h1><div class="sub">{{SHOP}} · Telegram'dan gelen raf fotoğraflarıyla otomatik listelenen kitaplar</div></div>
 <div class="stats"><b id="count">0</b> kitap &nbsp; <input id="q" placeholder="Kitap ya da yazar ara…"></div></header>
-<main id="grid"><div class="empty">Henüz kitap yok. Sahaf WhatsApp'tan bir raf fotoğrafı gönderip onaylayınca burada belirecek.</div></main>
+<main id="grid"><div class="empty">Henüz kitap yok. Sahaf Telegram'dan bir raf fotoğrafı gönderip onaylayınca burada belirecek.</div></main>
 <script>
 const seen=new Set();let first=true,data=[];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function card(b,isNew){const src=b.kapak||(b.isbn?`https://covers.openlibrary.org/b/isbn/${b.isbn}-M.jpg?default=false`:'');const img=src?`<img src="${esc(src)}" onerror="this.remove()" alt="">`:'';
 const meta=[b.yayinevi,b.yil].filter(Boolean).map(esc).join(' · ');
-return `<div class="card${isNew?' new':''}"><div class="cover">${esc(b.baslik)}${img}</div><div class="body"><div class="t">${esc(b.baslik)}</div><div class="a">${esc(b.yazar)}</div>${meta?`<div class="m">${meta}</div>`:''}${(Date.now()/1000-b.created_at)<120?'<span class="badge">Yeni</span>':''}</div></div>`}
+const price=b.fiyat_durum==='ok'?`<div class="pr">${Math.round(b.fiyat)} TL<span>Yenisi ${Math.round(b.fiyat_yeni)} TL${b.fiyat_kaynak?' · '+(b.fiyat_url?`<a href="${esc(b.fiyat_url)}" target="_blank" rel="noopener noreferrer">${esc(b.fiyat_kaynak)}</a>`:esc(b.fiyat_kaynak)):''}</span></div>`:(b.fiyat_durum==='yok'?'':'<div class="pr wait">Fiyat araştırılıyor…</div>');
+return `<div class="card${isNew?' new':''}"><div class="cover">${esc(b.baslik)}${img}</div><div class="body"><div class="t">${esc(b.baslik)}</div><div class="a">${esc(b.yazar)}</div>${meta?`<div class="m">${meta}</div>`:''}${price}${(Date.now()/1000-b.created_at)<120?'<span class="badge">Yeni</span>':''}</div></div>`}
 function render(){const q=document.getElementById('q').value.toLocaleLowerCase('tr');const rows=data.filter(b=>!q||(b.baslik+' '+(b.yazar||'')).toLocaleLowerCase('tr').includes(q));
 document.getElementById('count').textContent=data.length;const g=document.getElementById('grid');
-if(!rows.length){g.innerHTML='<div class="empty">'+(data.length?'Sonuç yok.':'Henüz kitap yok. Sahaf WhatsApp\\'tan bir raf fotoğrafı gönderip onaylayınca burada belirecek.')+'</div>';return}
+if(!rows.length){g.innerHTML='<div class="empty">'+(data.length?'Sonuç yok.':'Henüz kitap yok. Sahaf Telegram\\'dan bir raf fotoğrafı gönderip onaylayınca burada belirecek.')+'</div>';return}
 g.innerHTML=rows.map(b=>{const n=!first&&!seen.has(b.id);seen.add(b.id);return card(b,n)}).join('');first=false}
 async function load(){try{const r=await fetch('/api/kitaplar');data=await r.json();render()}catch(e){}}
 document.getElementById('q').addEventListener('input',render);load();setInterval(load,3000);

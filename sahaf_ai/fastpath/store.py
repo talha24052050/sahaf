@@ -38,6 +38,9 @@ class Store:
             cols = {r[1] for r in c.execute("PRAGMA table_info(listings)")}
             if "kapak" not in cols:  # eski veritabanları için
                 c.execute("ALTER TABLE listings ADD COLUMN kapak TEXT")
+            for col, typ in (("fiyat", "REAL"), ("fiyat_yeni", "REAL"), ("fiyat_kaynak", "TEXT"), ("fiyat_url", "TEXT"), ("fiyat_durum", "TEXT")):
+                if col not in cols:
+                    c.execute(f"ALTER TABLE listings ADD COLUMN {col} {typ}")
 
     def _conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path)
@@ -76,3 +79,24 @@ class Store:
         with self._conn() as c:
             rows = c.execute("SELECT * FROM listings ORDER BY created_at DESC, id DESC LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rows]
+
+    # ---------------------------------------------------------------- fiyatlar
+    def pending_prices(self, limit: int = 3) -> list[dict]:
+        """Fiyatı henüz araştırılmamış kitaplar (en yeniler önce)."""
+        with self._conn() as c:
+            rows = c.execute(
+                "SELECT id, baslik, yazar, yayinevi FROM listings WHERE fiyat_durum IS NULL ORDER BY created_at DESC, id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_price(self, listing_id: int, result) -> None:
+        """`result` PriceResult ya da None (bulunamadı)."""
+        with self._conn() as c:
+            if result is None:
+                c.execute("UPDATE listings SET fiyat_durum='yok' WHERE id=?", (listing_id,))
+            else:
+                c.execute(
+                    "UPDATE listings SET fiyat=?, fiyat_yeni=?, fiyat_kaynak=?, fiyat_url=?, fiyat_durum='ok' WHERE id=?",
+                    (result.onerilen_try, result.yeni_fiyat_try, result.kaynak_ad, result.kaynak_url, listing_id),
+                )

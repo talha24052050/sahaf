@@ -251,7 +251,7 @@ async def test_attach_covers_sets_url_and_survives_errors(monkeypatch):
     monkeypatch.setenv("SAHAF_COVERS", "1")
     books = [editions.Book(baslik="Huzur", yazar="Tanpınar"), editions.Book(baslik="Bozuk")]
 
-    async def finder(client, baslik, yazar=""):
+    async def finder(client, baslik, yazar="", yayinevi=""):
         if baslik == "Bozuk":
             raise RuntimeError("ağ hatası")
         return "https://covers.openlibrary.org/b/id/1-M.jpg"
@@ -275,3 +275,151 @@ def test_store_saves_cover(tmp_path):
     st = Store(tmp_path / "m.db")
     st.add_many("S", [editions.Book(baslik="Huzur", kapak="https://x/1.jpg")])
     assert st.list()[0]["kapak"] == "https://x/1.jpg"
+
+
+def test_publisher_matches():
+    assert editions.publisher_matches("Türkiye İş Bankası Kültür Yayınları", ["İş Bankası Kültür Yayınları"])
+    assert editions.publisher_matches("YKY", ["Yapı Kredi Yayınları"])
+    assert editions.publisher_matches("İletişim", ["Iletişim"])
+    assert not editions.publisher_matches("Türkiye İş Bankası Kültür Yayınları", ["Maynard, Merrill & Co."])
+    assert not editions.publisher_matches("", ["Can Yayınları"])
+
+
+async def test_openlibrary_cover_skips_wrong_publisher():
+    class R:
+        def __init__(self, d): self.d = d
+        def raise_for_status(self): pass
+        def json(self): return self.d
+
+    class C:
+        async def get(self, url, params=None):
+            if url.endswith("search.json"):
+                return R({"docs": [{"key": "/works/OL1W"}]})
+            return R({"entries": [
+                {"publishers": ["Maynard, Merrill & Co."], "covers": [111]},
+                {"publishers": ["İş Bankası Kültür Yayınları"], "covers": [222]},
+            ]})
+
+    url = await editions._openlibrary_cover(C(), "Silas Marner", "George Eliot", "Türkiye İş Bankası Kültür Yayınları")
+    assert url.endswith("/222-M.jpg")
+    assert await editions._openlibrary_cover(C(), "Silas Marner", "", "Dodo Press") is None
+
+
+def test_cover_route_serves_only_local_jpgs(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from sahaf_ai.channels import twilio_app
+
+    monkeypatch.setattr(twilio_app, "COVER_DIR", tmp_path)
+    (tmp_path / "huzur.jpg").write_bytes(b"\xff\xd8jpeg")
+    c = TestClient(twilio_app.app)
+    r = c.get("/kapaklar/huzur.jpg")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    assert c.get("/kapaklar/yok.jpg").status_code == 404
+    assert c.get("/kapaklar/..%2F.env").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Telegram: geçici bağlantı hataları fotoğraf işlemeyi düşürmemeli
+# ---------------------------------------------------------------------------
+
+async def test_telegram_retries_connect_errors(monkeypatch):
+    import httpx
+
+    from sahaf_ai.channels import telegram_bot
+
+    monkeypatch.setattr(telegram_bot, "RETRY_DELAY", 0)
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise httpx.ConnectError("tls")
+        return httpx.Response(200, json={"ok": True, "result": {}})
+
+    bot = telegram_bot.TelegramBot("t", conversation=None, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    assert (await bot.call("sendMessage", data={"chat_id": "1", "text": "x"}))["ok"]
+    assert calls["n"] == 3
+
+
+async def test_telegram_photo_survives_failed_ack(monkeypatch):
+    import httpx
+
+    from sahaf_ai.channels import telegram_bot
+    from sahaf_ai.fastpath.conversation import Out
+
+    monkeypatch.setattr(telegram_bot, "RETRY_DELAY", 0)
+    sent = []
+
+    def handler(request):
+        if request.url.path.endswith("/sendMessage"):
+            body = request.content.decode()
+            if "okuyorum" in httpx.QueryParams(body).get("text", ""):
+                raise httpx.ConnectError("tls")  # bilgi mesajı hep düşsün
+            sent.append(httpx.QueryParams(body)["text"])
+            return httpx.Response(200, json={"ok": True, "result": {}})
+        if request.url.path.endswith("/getFile"):
+            return httpx.Response(200, json={"ok": True, "result": {"file_path": "p.jpg"}})
+        return httpx.Response(200, content=b"img")
+
+    class Conv:
+        async def on_image(self, chat, image, mt):
+            return [Out("📖 3 kitap okudum.")]
+
+    bot = telegram_bot.TelegramBot("t", Conv(), client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    await bot.handle({"chat": {"id": 1}, "photo": [{"file_id": "f"}]})
+    assert sent == ["📖 3 kitap okudum."]
+
+
+# ---------------------------------------------------------------------------
+# Fiyat araştırması (web araması) — SDK taklit edilir, ağ yok
+# ---------------------------------------------------------------------------
+
+from sahaf_ai.fastpath import prices as _prices
+
+
+def _fake_result(text):
+    from claude_agent_sdk import ResultMessage
+
+    return ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1, session_id="s", result=text)
+
+
+def test_parse_price_validates():
+    r = _prices.parse_price('Sonuç: {"yeni_fiyat_try": 220, "onerilen_try": 120, "kaynak_ad": "İş Kültür", "kaynak_url": "https://www.iskultur.com.tr/x"}')
+    assert (r.onerilen_try, r.yeni_fiyat_try, r.kaynak_url) == (120.0, 220.0, "https://www.iskultur.com.tr/x")
+    assert _prices.parse_price('{"yeni_fiyat_try": null}') is None
+    assert _prices.parse_price('{"yeni_fiyat_try": 999999}') is None
+    assert _prices.parse_price("bulamadım") is None
+    r = _prices.parse_price('{"yeni_fiyat_try": 100, "kaynak_url": "https://www.nadirkitap.com/a"}')
+    assert r.onerilen_try == 55 and r.kaynak_url == ""  # öneri hesaplandı, engelli kaynak atıldı
+    assert _prices.parse_price('{"yeni_fiyat_try": 100, "kaynak_url": "javascript:alert(1)"}').kaynak_url == ""
+
+
+async def test_research_price_uses_only_websearch():
+    seen = {}
+
+    async def fake_query(*, prompt, options):
+        seen["o"], seen["p"] = options, prompt
+        yield _fake_result('{"yeni_fiyat_try": 200, "onerilen_try": 110, "kaynak_ad": "D&R", "kaynak_url": "https://www.dr.com.tr/x"}')
+
+    r = await _prices.research_price("Huzur", "Tanpınar", "YKY", sdk_query=fake_query)
+    assert r.onerilen_try == 110
+    o = seen["o"]
+    assert o.tools == ["WebSearch"] and o.allowed_tools == ["WebSearch"] and o.setting_sources == []
+    assert "nadirkitap.com" in seen["p"] and "Huzur" in seen["p"]
+
+
+async def test_price_worker_fills_store(tmp_path):
+    st = Store(tmp_path / "m.db")
+    st.add_many("S", [editions.Book(baslik="Huzur"), editions.Book(baslik="Bulunmaz"), editions.Book(baslik="Bozuk")])
+
+    async def research(baslik, yazar, yayinevi):
+        if baslik == "Bozuk":
+            raise RuntimeError("ağ")
+        return _prices.PriceResult(85, 160, "Kitapyurdu", "https://www.kitapyurdu.com/x") if baslik == "Huzur" else None
+
+    await _prices.price_worker(st, research=research, idle=0, once=True)
+    rows = {r["baslik"]: r for r in st.list()}
+    assert rows["Huzur"]["fiyat"] == 85 and rows["Huzur"]["fiyat_durum"] == "ok"
+    assert rows["Bulunmaz"]["fiyat_durum"] == "yok"
+    assert rows["Bozuk"]["fiyat_durum"] == "yok"  # iki hatadan sonra
