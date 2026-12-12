@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 
 import pytest
@@ -67,8 +68,10 @@ async def test_full_flow(convo):
     assert "arasında bir numara" in outs[0].text
 
     outs = await convo.on_text("whatsapp:+90", "2")
+    assert "tam okuyamadım" in outs[0].text and "Tutunamayanlar" in outs[0].text
+    outs = await convo.on_text("whatsapp:+90", "evet")
     summary = outs[0]
-    assert "Liste hazır" in summary.text and "2019" in summary.text and "emin değilim" in summary.text
+    assert "Liste hazır" in summary.text and "2019" in summary.text and "emin değilim" not in summary.text
     assert summary.media_url.startswith("https://demo.test/exports/") and summary.media_url.endswith(".csv")
 
     outs = await convo.on_text("whatsapp:+90", "çıkar 2")
@@ -82,6 +85,7 @@ async def test_full_flow(convo):
     # aynı kitap tekrar gelirse atlanır
     await convo.on_image("whatsapp:+90", b"img", "image/jpeg")
     await convo.on_text("whatsapp:+90", "2")
+    await convo.on_text("whatsapp:+90", "çıkar")
     outs = await convo.on_text("whatsapp:+90", "evet")
     assert "zaten mağazadaydı" in outs[0].text
 
@@ -132,3 +136,142 @@ def test_split_body():
     text = "\n".join(f"satır {i} " + "x" * 50 for i in range(100))
     chunks = split_body(text, 500)
     assert all(len(c) <= 500 for c in chunks) and "\n".join(chunks) == text
+
+
+async def test_telegram_bot_flow(convo, tmp_path):
+    import json
+
+    import httpx
+
+    from sahaf_ai.channels.telegram_bot import TelegramBot
+
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/getFile"):
+            return httpx.Response(200, json={"ok": True, "result": {"file_path": "photos/a.jpg"}})
+        if "/file/bot" in url:
+            return httpx.Response(200, content=b"jpegbytes")
+        if url.endswith("/getUpdates"):
+            return httpx.Response(200, json={"ok": True, "result": [{"update_id": 7, "message": {"chat": {"id": 42}, "text": "merhaba"}}]})
+        sent.append((url.rsplit("/", 1)[-1], request.content))
+        return httpx.Response(200, json={"ok": True, "result": {}})
+
+    bot = TelegramBot("TOKEN", convo, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    await bot.handle({"chat": {"id": 42}, "photo": [{"file_id": "small"}, {"file_id": "big"}]})
+    names = [n for n, _ in sent]
+    assert names.count("sendMessage") >= 2  # "aldım" + okundu/baskı sorusu
+    await bot.handle({"chat": {"id": 42}, "text": "2"})
+    await bot.handle({"chat": {"id": 42}, "text": "evet"})  # düşük güvenli okuma teyidi
+    assert "sendDocument" in [n for n, _ in sent]  # özetle birlikte CSV gider
+    assert all(b"*" not in body for n, body in sent if n == "sendMessage")
+
+    assert await bot.poll_once(timeout=0) == 1 and bot.offset == 8
+    await asyncio.sleep(0)
+
+    blocked = TelegramBot("TOKEN", convo, allowed={"1"}, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    before = len(sent)
+    await blocked.handle({"chat": {"id": 42}, "text": "x"})
+    assert len(sent) == before
+
+
+async def test_read_shelf_uses_agent_sdk_without_key(monkeypatch):
+    from sahaf_ai.fastpath import vision
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    async def fake(image, media_type):
+        return [vision.SpineRead("X")]
+
+    monkeypatch.setattr(vision, "read_shelf_agent_sdk", fake)
+    assert (await vision.read_shelf(b"i"))[0].baslik == "X"
+
+
+async def test_catalog_off_low_confidence_correction(tmp_path, monkeypatch):
+    monkeypatch.delenv("SAHAF_CATALOG", raising=False)
+
+    async def reader(image, media_type):
+        return [SpineRead("Kürk Mantolu Madonna", "Sabahattin Ali", guven=0.95), SpineRead("Tutnamaylr", "", guven=0.3)]
+
+    c = Conversation(Store(tmp_path / "m.db"), tmp_path / "e", "https://d.t", "S", reader=reader)
+    outs = await c.on_image("u", b"i", "image/jpeg")
+    assert "2 kitap" in outs[0].text and "2. kitabı tam okuyamadım" in outs[1].text  # katalog sorusu yok
+    outs = await c.on_text("u", "Tutunamayanlar - Oğuz Atay")
+    assert "Liste hazır" in outs[0].text and "*Tutunamayanlar* — Oğuz Atay" in outs[0].text
+    outs = await c.on_text("u", "evet")
+    assert "2 kitap mağazaya eklendi" in outs[0].text
+
+
+# ---------------------------------------------------------------------------
+# Büyük telefon fotoğrafı: Agent SDK 1 MB arabelleğini aşmasın diye küçültülür
+# ---------------------------------------------------------------------------
+
+def _jpeg(w, h):
+    from io import BytesIO
+
+    from PIL import Image
+
+    buf = BytesIO()
+    Image.new("RGB", (w, h), (120, 80, 40)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def test_shrink_image_downscales_large_photo():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from sahaf_ai.fastpath.vision import MAX_SIDE, shrink_image
+
+    out, mt = shrink_image(_jpeg(4032, 3024), "image/jpeg")
+    assert mt == "image/jpeg"
+    with Image.open(BytesIO(out)) as im:
+        assert max(im.size) == MAX_SIDE
+
+
+def test_shrink_image_keeps_small_and_invalid():
+    from sahaf_ai.fastpath.vision import shrink_image
+
+    small = _jpeg(800, 600)
+    assert shrink_image(small, "image/jpeg") == (small, "image/jpeg")
+    assert shrink_image(b"not an image", "image/png") == (b"not an image", "image/png")
+
+
+# ---------------------------------------------------------------------------
+# Kapak resimleri (Open Library) — testlerde ağ çağrısı yapılmaz
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _no_cover_network(monkeypatch):
+    monkeypatch.setenv("SAHAF_COVERS", "0")
+
+
+async def test_attach_covers_sets_url_and_survives_errors(monkeypatch):
+    monkeypatch.setenv("SAHAF_COVERS", "1")
+    books = [editions.Book(baslik="Huzur", yazar="Tanpınar"), editions.Book(baslik="Bozuk")]
+
+    async def finder(client, baslik, yazar=""):
+        if baslik == "Bozuk":
+            raise RuntimeError("ağ hatası")
+        return "https://covers.openlibrary.org/b/id/1-M.jpg"
+
+    await editions.attach_covers(books, finder=finder)
+    assert books[0].kapak == "https://covers.openlibrary.org/b/id/1-M.jpg"
+    assert books[1].kapak is None
+
+
+async def test_attach_covers_disabled_by_env(monkeypatch):
+    books = [editions.Book(baslik="Huzur")]
+
+    async def finder(*a, **k):
+        raise AssertionError("çağrılmamalı")
+
+    await editions.attach_covers(books, finder=finder)
+    assert books[0].kapak is None
+
+
+def test_store_saves_cover(tmp_path):
+    st = Store(tmp_path / "m.db")
+    st.add_many("S", [editions.Book(baslik="Huzur", kapak="https://x/1.jpg")])
+    assert st.list()[0]["kapak"] == "https://x/1.jpg"

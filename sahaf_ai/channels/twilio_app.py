@@ -29,8 +29,12 @@ import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
+from dotenv import load_dotenv
+
 from sahaf_ai.fastpath.conversation import Conversation, Out
 from sahaf_ai.fastpath.store import Store
+
+load_dotenv(override=False)
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +60,18 @@ conversation = Conversation(store, EXPORT_DIR, base_url() or "http://localhost:8
 _locks: dict[str, asyncio.Lock] = {}
 
 app = FastAPI(title="Sahaf Pazarı (demo)")
+_bot_task: asyncio.Task | None = None
+
+
+@app.on_event("startup")
+async def _start_telegram() -> None:
+    """TELEGRAM_BOT_TOKEN tanımlıysa Telegram botunu aynı süreçte başlatır."""
+    global _bot_task
+    from sahaf_ai.channels.telegram_bot import from_env
+
+    bot = from_env(conversation)
+    if bot:
+        _bot_task = asyncio.create_task(bot.run())
 
 
 # ---------------------------------------------------------------- Twilio yardımcıları
@@ -190,7 +206,7 @@ main{padding:24px 32px;display:grid;grid-template-columns:repeat(auto-fill,minma
 <script>
 const seen=new Set();let first=true,data=[];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function card(b,isNew){const img=b.isbn?`<img src="https://covers.openlibrary.org/b/isbn/${esc(b.isbn)}-M.jpg?default=false" onerror="this.remove()" alt="">`:'';
+function card(b,isNew){const src=b.kapak||(b.isbn?`https://covers.openlibrary.org/b/isbn/${b.isbn}-M.jpg?default=false`:'');const img=src?`<img src="${esc(src)}" onerror="this.remove()" alt="">`:'';
 const meta=[b.yayinevi,b.yil].filter(Boolean).map(esc).join(' · ');
 return `<div class="card${isNew?' new':''}"><div class="cover">${esc(b.baslik)}${img}</div><div class="body"><div class="t">${esc(b.baslik)}</div><div class="a">${esc(b.yazar)}</div>${meta?`<div class="m">${meta}</div>`:''}${(Date.now()/1000-b.created_at)<120?'<span class="badge">Yeni</span>':''}</div></div>`}
 function render(){const q=document.getElementById('q').value.toLocaleLowerCase('tr');const rows=data.filter(b=>!q||(b.baslik+' '+(b.yazar||'')).toLocaleLowerCase('tr').includes(q));
