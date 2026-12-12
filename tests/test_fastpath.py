@@ -251,7 +251,7 @@ async def test_attach_covers_sets_url_and_survives_errors(monkeypatch):
     monkeypatch.setenv("SAHAF_COVERS", "1")
     books = [editions.Book(baslik="Huzur", yazar="Tanpınar"), editions.Book(baslik="Bozuk")]
 
-    async def finder(client, baslik, yazar=""):
+    async def finder(client, baslik, yazar="", yayinevi=""):
         if baslik == "Bozuk":
             raise RuntimeError("ağ hatası")
         return "https://covers.openlibrary.org/b/id/1-M.jpg"
@@ -275,3 +275,31 @@ def test_store_saves_cover(tmp_path):
     st = Store(tmp_path / "m.db")
     st.add_many("S", [editions.Book(baslik="Huzur", kapak="https://x/1.jpg")])
     assert st.list()[0]["kapak"] == "https://x/1.jpg"
+
+
+def test_publisher_matches():
+    assert editions.publisher_matches("Türkiye İş Bankası Kültür Yayınları", ["İş Bankası Kültür Yayınları"])
+    assert editions.publisher_matches("YKY", ["Yapı Kredi Yayınları"])
+    assert editions.publisher_matches("İletişim", ["Iletişim"])
+    assert not editions.publisher_matches("Türkiye İş Bankası Kültür Yayınları", ["Maynard, Merrill & Co."])
+    assert not editions.publisher_matches("", ["Can Yayınları"])
+
+
+async def test_openlibrary_cover_skips_wrong_publisher():
+    class R:
+        def __init__(self, d): self.d = d
+        def raise_for_status(self): pass
+        def json(self): return self.d
+
+    class C:
+        async def get(self, url, params=None):
+            if url.endswith("search.json"):
+                return R({"docs": [{"key": "/works/OL1W"}]})
+            return R({"entries": [
+                {"publishers": ["Maynard, Merrill & Co."], "covers": [111]},
+                {"publishers": ["İş Bankası Kültür Yayınları"], "covers": [222]},
+            ]})
+
+    url = await editions._openlibrary_cover(C(), "Silas Marner", "George Eliot", "Türkiye İş Bankası Kültür Yayınları")
+    assert url.endswith("/222-M.jpg")
+    assert await editions._openlibrary_cover(C(), "Silas Marner", "", "Dodo Press") is None

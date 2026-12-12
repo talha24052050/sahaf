@@ -111,19 +111,74 @@ OL_SEARCH = "https://openlibrary.org/search.json"
 OL_COVER = "https://covers.openlibrary.org/b/id/{}-M.jpg"
 
 
-async def find_cover(client, baslik: str, yazar: str = "") -> str | None:
-    """Open Library'de başlık (+yazar) ile arar, ilk kapaklı kaydın kapak adresini döndürür."""
-    params = {"title": baslik, "limit": "5", "fields": "cover_i"}
+_PUB_ALIASES = {"yky": "yapi kredi", "is bankasi": "turkiye is bankasi", "iletisim": "iletisim"}
+_PUB_STOP = {"yayinlari", "yayinevi", "yayincilik", "yayin", "kitabevi", "kitaplari", "kultur", "turkiye", "ve", "the", "press"}
+
+
+def _pub_tokens(name: str) -> set[str]:
+    f = catalog._fold(name or "")
+    for k, v in _PUB_ALIASES.items():
+        if k in f.split() or f == k:
+            f = f"{f} {v}"
+    return {t for t in f.split() if len(t) >= 3 and t not in _PUB_STOP}
+
+
+def publisher_matches(read: str, candidates: list[str]) -> bool:
+    """Sırttan okunan yayınevi, adaylardan biriyle anlamlı bir kelime paylaşıyor mu?"""
+    want = _pub_tokens(read)
+    return bool(want) and any(want & _pub_tokens(c) for c in candidates or [])
+
+
+async def _google_cover(client, baslik: str, yazar: str, yayinevi: str, key: str) -> str | None:
+    q = f'intitle:"{baslik}"' + (f' inauthor:"{yazar}"' if yazar else "") + (f' inpublisher:"{yayinevi}"' if yayinevi else "")
+    r = await client.get(
+        "https://www.googleapis.com/books/v1/volumes",
+        params={"q": q, "maxResults": "10", "langRestrict": "tr", "key": key},
+    )
+    r.raise_for_status()
+    for item in r.json().get("items", []):
+        info = item.get("volumeInfo", {})
+        url = (info.get("imageLinks") or {}).get("thumbnail")
+        if url and (not yayinevi or publisher_matches(yayinevi, [info.get("publisher", "")])):
+            return url.replace("http://", "https://")
+    return None
+
+
+async def _openlibrary_cover(client, baslik: str, yazar: str, yayinevi: str) -> str | None:
+    params = {"title": baslik, "limit": "1", "fields": "key"}
     if yazar:
         params["author"] = yazar
     r = await client.get(OL_SEARCH, params=params)
     r.raise_for_status()
-    for doc in r.json().get("docs", []):
-        if doc.get("cover_i"):
-            return OL_COVER.format(doc["cover_i"])
-    if yazar:  # yazar adı farklı yazılmış olabilir; sadece başlıkla bir kez daha dene
-        return await find_cover(client, baslik)
+    docs = r.json().get("docs", [])
+    if not docs:
+        return None
+    r = await client.get(f"https://openlibrary.org{docs[0]['key']}/editions.json", params={"limit": "200"})
+    r.raise_for_status()
+    for e in r.json().get("entries", []):
+        covers = [c for c in e.get("covers") or [] if c and c > 0]
+        if not covers:
+            continue
+        if yayinevi:
+            ok = publisher_matches(yayinevi, e.get("publishers", []))
+        else:  # yayınevi okunamadıysa en azından Türkçe baskı olsun
+            ok = any(l.get("key", "").endswith("/tur") for l in e.get("languages", []))
+        if ok:
+            return OL_COVER.format(covers[0])
     return None
+
+
+async def find_cover(client, baslik: str, yazar: str = "", yayinevi: str = "") -> str | None:
+    """Kitabın elimizdeki baskısının kapağı. Yayınevi uyan baskı yoksa None (yanlış baskı kapağı göstermeyiz)."""
+    key = os.environ.get("GOOGLE_BOOKS_API_KEY", "").strip()
+    if key:
+        try:
+            url = await _google_cover(client, baslik, yazar, yayinevi, key)
+            if url:
+                return url
+        except Exception as exc:
+            logger.warning("Google Books kapak araması başarısız: %s", exc)
+    return await _openlibrary_cover(client, baslik, yazar, yayinevi)
 
 
 async def attach_covers(books: list[Book], *, finder=find_cover, timeout: float = 12.0) -> None:
@@ -140,7 +195,7 @@ async def attach_covers(books: list[Book], *, finder=find_cover, timeout: float 
     async def one(client, b: Book) -> None:
         async with sem:
             try:
-                b.kapak = b.kapak or await finder(client, b.baslik, b.yazar)
+                b.kapak = b.kapak or await finder(client, b.baslik, b.yazar, b.yayinevi)
             except Exception as exc:  # ağ hatası kapaksız devam etmeli
                 logger.warning("Kapak bulunamadı (%s): %s", b.baslik, exc)
 
