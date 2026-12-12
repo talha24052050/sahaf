@@ -1,5 +1,26 @@
 # Devir notu — Sahaf demo (COSMOPOL Hackathon, takım Variola)
 
+> **GÜNCEL (14:58): Twilio bırakıldı, kanal TELEGRAM.** Aşağıdaki "Hızlı başlangıç (Telegram)" bölümünü uygula; Twilio adımlarını (3. ve 4.) atla.
+
+## Hızlı başlangıç (Telegram) — önce bunu yap
+```bash
+git checkout twilio-site && git pull
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e '.[dev]' && python -m pytest -q
+cat > .env <<'ENV'
+TELEGRAM_BOT_TOKEN=<BotFather'dan alınan token>
+SAHAF_SHOP_NAME=Beşir Kitabevi
+# ANTHROPIC_API_KEY=sk-ant-...   # yoksa yerel Claude Code girişi (Agent SDK) kullanılır; `claude` ile giriş yapılmış olmalı
+ENV
+uvicorn sahaf_ai.channels.twilio_app:app --port 8000
+```
+- Tek komut hem Telegram botunu (long polling; tünel/webhook gerekmez) hem `http://localhost:8000/magaza` sayfasını çalıştırır. `.env` otomatik yüklenir.
+- Telegram'da bota `/start` yaz, sonra raf fotoğrafı gönder → okuma → (varsa) baskı sorusu (numara yaz) → özet + CSV dosyası → `evet` → `/magaza`'da kitaplar 3 sn içinde belirir.
+- İsteğe bağlı: `TELEGRAM_ALLOWED_CHATS=<chat_id>` ile sadece sahafın telefonu kabul edilir.
+- Okuma süresini ölç. Agent SDK yolu API yolundan yavaştır; 60 sn'yi geçerse API anahtarı bul ya da sunumda süreyi anlatımla doldur.
+- Kod: `sahaf_ai/channels/telegram_bot.py`, anahtarsız okuma: `sahaf_ai/fastpath/vision.py::read_shelf_agent_sdk` (2. adım artık yapıldı; sadece gerçek fotoğrafla dene).
+
+
 Bu notu okuyan Claude Code: aşağıdaki işi yerel bilgisayarda bitir. Dal: `twilio-site`. Bugün **16:00'da teslim**, kod **15:30'da donar**. Yeni özellik ekleme; sadece çalışır hâle getir ve sunuma hazırla.
 
 ## Ürün (tek cümle)

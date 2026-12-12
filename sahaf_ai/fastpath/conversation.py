@@ -27,6 +27,7 @@ HELP = (
 class Out:
     text: str
     media_url: str | None = None
+    file_path: str | None = None  # Telegram gibi dosyayı doğrudan yükleyen kanallar için
 
 
 @dataclass
@@ -132,7 +133,7 @@ class Conversation:
             "Mağazaya eklememi onaylıyor musunuz? *evet* / *hayır*",
             "Bir kitabı çıkarmak için: *çıkar 3* (birden fazla: *çıkar 2 5*)",
         ]
-        return Out("\n".join(lines), media_url=f"{self.base_url}/exports/{path.name}")
+        return Out("\n".join(lines), media_url=f"{self.base_url}/exports/{path.name}", file_path=str(path))
 
     def _confirm(self, s: Session, t: str) -> list[Out]:
         if t.startswith("çıkar") or t.startswith("cikar"):

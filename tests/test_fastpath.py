@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 
 import pytest
@@ -132,3 +133,52 @@ def test_split_body():
     text = "\n".join(f"satır {i} " + "x" * 50 for i in range(100))
     chunks = split_body(text, 500)
     assert all(len(c) <= 500 for c in chunks) and "\n".join(chunks) == text
+
+
+async def test_telegram_bot_flow(convo, tmp_path):
+    import json
+
+    import httpx
+
+    from sahaf_ai.channels.telegram_bot import TelegramBot
+
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/getFile"):
+            return httpx.Response(200, json={"ok": True, "result": {"file_path": "photos/a.jpg"}})
+        if "/file/bot" in url:
+            return httpx.Response(200, content=b"jpegbytes")
+        if url.endswith("/getUpdates"):
+            return httpx.Response(200, json={"ok": True, "result": [{"update_id": 7, "message": {"chat": {"id": 42}, "text": "merhaba"}}]})
+        sent.append((url.rsplit("/", 1)[-1], request.content))
+        return httpx.Response(200, json={"ok": True, "result": {}})
+
+    bot = TelegramBot("TOKEN", convo, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    await bot.handle({"chat": {"id": 42}, "photo": [{"file_id": "small"}, {"file_id": "big"}]})
+    names = [n for n, _ in sent]
+    assert names.count("sendMessage") >= 2  # "aldım" + okundu/baskı sorusu
+    await bot.handle({"chat": {"id": 42}, "text": "2"})
+    assert "sendDocument" in [n for n, _ in sent]  # özetle birlikte CSV gider
+    assert all(b"*" not in body for n, body in sent if n == "sendMessage")
+
+    assert await bot.poll_once(timeout=0) == 1 and bot.offset == 8
+    await asyncio.sleep(0)
+
+    blocked = TelegramBot("TOKEN", convo, allowed={"1"}, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    before = len(sent)
+    await blocked.handle({"chat": {"id": 42}, "text": "x"})
+    assert len(sent) == before
+
+
+async def test_read_shelf_uses_agent_sdk_without_key(monkeypatch):
+    from sahaf_ai.fastpath import vision
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    async def fake(image, media_type):
+        return [vision.SpineRead("X")]
+
+    monkeypatch.setattr(vision, "read_shelf_agent_sdk", fake)
+    assert (await vision.read_shelf(b"i"))[0].baslik == "X"
